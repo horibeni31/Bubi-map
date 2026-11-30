@@ -25,6 +25,9 @@ export const analyticsApi = {
     }
     return request("/analytics/overview");
   },
+  async getEventHeatmap(hours = 24) {
+    return request(`/stations/events?hours=${hours}`);
+  },
   async getStationHistory(stationId) {
     const response = await request(`/stations/${stationId}/history`);
     return response.history;

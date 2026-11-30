@@ -103,6 +103,59 @@ def get_station_history(station_id: str):
         conn.close()
 
 
+def get_station_events(hours: int = 24):
+    """Count empty/full events per station over the last `hours` hours.
+
+    An event is a transition between consecutive snapshots of a station: becoming empty
+    (num_bikes_available drops to 0) or full (num_docks_available drops to 0). Only
+    stations with at least one event are returned.
+    """
+    conn = connect_to_db()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                WITH states AS (
+                    SELECT station_id,
+                           num_bikes_available = 0 AS is_empty,
+                           num_docks_available = 0 AS is_full,
+                           LAG(num_bikes_available = 0) OVER w AS was_empty,
+                           LAG(num_docks_available = 0) OVER w AS was_full
+                    FROM station_status
+                    WHERE feed_updated_at >= now() - make_interval(hours => %s)
+                      AND is_installed
+                    WINDOW w AS (PARTITION BY station_id ORDER BY feed_updated_at)
+                ),
+                counts AS (
+                    SELECT station_id,
+                           count(*) FILTER (WHERE is_empty AND NOT was_empty) AS empty_events,
+                           count(*) FILTER (WHERE is_full AND NOT was_full) AS full_events
+                    FROM states
+                    GROUP BY station_id
+                )
+                SELECT s.station_id, s.name, s.latitude, s.longitude, c.empty_events, c.full_events
+                FROM counts c
+                JOIN stations s ON s.station_id = c.station_id
+                WHERE c.empty_events > 0 OR c.full_events > 0
+                ORDER BY c.empty_events + c.full_events DESC
+            """, (hours,))
+            return {
+                "hours": hours,
+                "stations": [
+                    {
+                        "station_id": station_id,
+                        "name": name,
+                        "lat": float(lat),
+                        "lon": float(lon),
+                        "empty_events": empty_events,
+                        "full_events": full_events,
+                    }
+                    for station_id, name, lat, lon, empty_events, full_events in cur.fetchall()
+                ],
+            }
+    finally:
+        conn.close()
+
+
 def connect_to_db():
     return psycopg2.connect(DATABASE_URL)
 
