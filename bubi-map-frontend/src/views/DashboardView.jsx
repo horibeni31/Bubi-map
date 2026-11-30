@@ -70,10 +70,7 @@ export function DashboardView({
       </section>
       <section className="card events-card">
         <SectionTitle>Üres és tele események hőtérképe</SectionTitle>
-        {/* Intensities are generated, only positions are real */}
-        <MockWatermark>
-          <EventHeatmapMap stations={stations} />
-        </MockWatermark>
+        <EventHeatmapMap />
       </section>
       <section className="card flows-card">
         <SectionTitle>

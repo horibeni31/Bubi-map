@@ -32,10 +32,7 @@ export function StandaloneView({
     return (
       <section className="card full-map">
         <SectionTitle>Hőtérkép</SectionTitle>
-        {/* Intensities are generated, only positions are real */}
-        <MockWatermark>
-          <EventHeatmapMap stations={stations} />
-        </MockWatermark>
+        <EventHeatmapMap />
       </section>
     );
   }
