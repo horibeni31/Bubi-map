@@ -2,9 +2,9 @@ import logging
 from contextlib import asynccontextmanager
 from datetime import datetime
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
-from app.database_manager import get_bikes, get_bike, get_station, get_stations, get_station_history
+from app.database_manager import get_bikes, get_bike, get_station, get_stations, get_station_history, get_station_events
 from app.gbfs_poller import poll_gbfs
 from apscheduler.schedulers.background import BackgroundScheduler
 
@@ -52,6 +52,10 @@ def get_station_endpoint(station_id: str):
 @app.get("/stations")
 def get_stations_endpoint():
     return get_stations()
+
+@app.get("/stations/events")
+def get_station_events_endpoint(hours: int = Query(24, ge=1, le=720)):
+    return get_station_events(hours)
 
 @app.get("/stations/{station_id}/history")
 def get_station_history_endpoint(station_id: str):

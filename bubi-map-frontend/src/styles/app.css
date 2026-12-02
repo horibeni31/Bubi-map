@@ -931,3 +931,32 @@ h1 {
   white-space: nowrap;
   user-select: none;
 }
+
+/* Event heatmap controls and status */
+.heatmap-control {
+  display: grid;
+  gap: 3px;
+  color: var(--muted);
+}
+.heatmap-control select {
+  width: 100%;
+  font: inherit;
+  color: var(--ink);
+}
+.heatmap-status {
+  position: absolute;
+  z-index: 500;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 6px 12px;
+  color: var(--ink);
+  background: rgb(255 255 255 / 92%);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 12px;
+}
+.heatmap-status--error {
+  color: #b91c1c;
+}
