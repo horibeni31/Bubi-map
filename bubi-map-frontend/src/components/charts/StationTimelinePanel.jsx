@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import { SectionTitle } from "../common/SectionTitle";
 import { TimelineChart } from "./Charts";
-import { analyticsApi, isStationHistoryMock } from "../../services/analyticsApi";
+import {
+  analyticsApi,
+  isStationHistoryMock,
+} from "../../services/analyticsApi";
 import { MockWatermark } from "../common/MockWatermark";
 
 const TIME_RANGES = [
@@ -123,7 +126,11 @@ export function StationTimelinePanel({
                 ))}
               </select>
             </label>
-            <div className="timeline-range-switch" role="group" aria-label="Idősáv">
+            <div
+              className="timeline-range-switch"
+              role="group"
+              aria-label="Idősáv"
+            >
               {TIME_RANGES.map((option) => (
                 <button
                   key={option.value}
@@ -169,12 +176,21 @@ export function StationTimelinePanel({
         </div>
         <div className="mini-metric">
           <span>Teljes kapacitás és telítettség</span>
-          <strong>{capacity} <small>hely</small> · {occupancy}%</strong>
+          <strong>
+            {capacity} <small>hely</small> · {occupancy}%
+          </strong>
         </div>
         <div className={`mini-metric ${isStale ? "mini-metric--stale" : ""}`}>
           <span>Utolsó frissítés</span>
           <strong>
-            {isStale && <span className="mini-metric-warning" aria-label="Az adat 15 percnél régebbi">⚠ </span>}
+            {isStale && (
+              <span
+                className="mini-metric-warning"
+                aria-label="Az adat 15 percnél régebbi"
+              >
+                ⚠{" "}
+              </span>
+            )}
             {formattedLastUpdated}
           </strong>
         </div>

@@ -16,8 +16,12 @@ import {
   YAxis,
 } from "recharts";
 
-const HOUR_MS = 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
 const RANGE_MS = { "3h": 3 * HOUR_MS, "6h": 6 * HOUR_MS, "24h": 24 * HOUR_MS };
+// The poller stores a snapshot every minute; a longer silence means missing data,
+// which must not be drawn as if the last value had held.
+const GAP_MS = 10 * MINUTE_MS;
 
 function toHourlyTimeline(data, range) {
   const snapshots = data
@@ -27,14 +31,14 @@ function toHourlyTimeline(data, range) {
         Number.isFinite(Number(point.bikes)) &&
         Number.isFinite(Number(point.docks)),
     )
-    .slice()
-    .sort((a, b) => Number(a.timestamp) - Number(b.timestamp));
+    .map((point) => ({ ...point, timestamp: Number(point.timestamp) }))
+    .sort((a, b) => a.timestamp - b.timestamp);
 
   const latestTimestamp = snapshots.length
-    ? Number(snapshots[snapshots.length - 1].timestamp)
+    ? snapshots[snapshots.length - 1].timestamp
     : Date.now();
   const firstTimestamp = snapshots.length
-    ? Number(snapshots[0].timestamp)
+    ? snapshots[0].timestamp
     : latestTimestamp;
   let start =
     range === "available"
@@ -46,8 +50,27 @@ function toHourlyTimeline(data, range) {
     end += HOUR_MS / 2;
   }
 
-  const points = new Map();
+  // Periods without snapshots, clipped to the visible range
+  const gaps = [];
+  for (let index = 1; index < snapshots.length; index += 1) {
+    const x1 = snapshots[index - 1].timestamp;
+    const x2 = snapshots[index].timestamp;
+    if (x2 - x1 > GAP_MS && x2 > start && x1 < end) {
+      gaps.push({ x1, x2 });
+    }
+  }
+  const isInGap = (timestamp) =>
+    gaps.some((gap) => timestamp > gap.x1 && timestamp < gap.x2);
+  const snapshotAt = (timestamp) => {
+    let found = null;
+    for (const snapshot of snapshots) {
+      if (snapshot.timestamp > timestamp) break;
+      found = snapshot;
+    }
+    return found;
+  };
 
+  const points = new Map();
   const addPoint = (snapshot, timestamp, changedFields = []) => {
     const existing = points.get(timestamp);
     points.set(timestamp, {
@@ -59,58 +82,84 @@ function toHourlyTimeline(data, range) {
     });
   };
 
-  if (snapshots.length) {
+  // Value at the left edge: carried in from the last snapshot before the range
+  const initial = isInGap(start) ? null : snapshotAt(start);
+  if (initial) {
+    addPoint(initial, start);
+  } else {
     const firstVisible = snapshots.find(
-      (point) => Number(point.timestamp) >= start && Number(point.timestamp) <= end,
+      (point) => point.timestamp >= start && point.timestamp <= end,
     );
-    if (firstVisible) addPoint(firstVisible, Number(firstVisible.timestamp));
+    if (firstVisible) addPoint(firstVisible, firstVisible.timestamp);
   }
 
+  // Value at the right edge, so the line reaches the end of the data
+  const dataEnd = Math.min(end, latestTimestamp);
+  const final = isInGap(dataEnd) ? null : snapshotAt(dataEnd);
+  if (final) addPoint(final, dataEnd);
+
+  // Hourly samples so the tooltip has something to show between changes
   for (
     let timestamp = Math.ceil(start / HOUR_MS) * HOUR_MS;
     timestamp <= end;
     timestamp += HOUR_MS
   ) {
-    let snapshot = null;
-    for (const candidate of snapshots) {
-      if (Number(candidate.timestamp) <= timestamp) {
-        snapshot = candidate;
-      } else {
-        break;
-      }
-    }
-    if (snapshot) {
-      addPoint(snapshot, timestamp);
-    }
+    const snapshot = isInGap(timestamp) ? null : snapshotAt(timestamp);
+    if (snapshot) addPoint(snapshot, timestamp);
   }
 
+  // Every change, marked with a dot on the line that changed
   for (let index = 1; index < snapshots.length; index += 1) {
     const previous = snapshots[index - 1];
     const current = snapshots[index];
-    const currentTimestamp = Number(current.timestamp);
     const changedFields = [];
     if (current.bikes !== previous.bikes) changedFields.push("bikes");
     if (current.docks !== previous.docks) changedFields.push("docks");
-    if (currentTimestamp >= start && currentTimestamp <= end && changedFields.length) {
-      addPoint(current, currentTimestamp, changedFields);
+    if (
+      current.timestamp >= start &&
+      current.timestamp <= end &&
+      changedFields.length
+    ) {
+      // Anchor the old value at the previous snapshot, so the curve bends only
+      // between the two polls instead of sloping since the last hourly sample
+      if (previous.timestamp >= start && !points.has(previous.timestamp)) {
+        addPoint(previous, previous.timestamp);
+      }
+      addPoint(current, current.timestamp, changedFields);
     }
   }
 
-  const hourlyData = [...points.values()].sort(
-    (a, b) => a.timestamp - b.timestamp,
-  );
-  const missingUntil = snapshots.length
-    ? Math.min(end, firstTimestamp)
-    : end;
+  // Break the line across each gap: keep the last value up to the gap start,
+  // then a null point, then resume at the first snapshot after the gap
+  for (const gap of gaps) {
+    if (gap.x1 >= start) addPoint(snapshotAt(gap.x1), gap.x1);
+    points.set(gap.x1 + 1, {
+      timestamp: gap.x1 + 1,
+      bikes: null,
+      docks: null,
+      changedFields: [],
+    });
+    if (gap.x2 <= end) addPoint(snapshotAt(gap.x2), gap.x2);
+  }
+
+  const hourlyData = [...points.values()]
+    .filter((point) => point.timestamp >= start && point.timestamp <= end)
+    .sort((a, b) => a.timestamp - b.timestamp);
+
   const eventAreas = [];
   for (let index = 0; index < hourlyData.length; index += 1) {
     const point = hourlyData[index];
+    if (point.bikes === null) continue;
     const nextTimestamp = hourlyData[index + 1]
-      ? Number(hourlyData[index + 1].timestamp)
-      : end;
+      ? hourlyData[index + 1].timestamp
+      : dataEnd;
     if (nextTimestamp <= point.timestamp) continue;
     if (Number(point.bikes) === 0) {
-      eventAreas.push({ x1: point.timestamp, x2: nextTimestamp, type: "empty" });
+      eventAreas.push({
+        x1: point.timestamp,
+        x2: nextTimestamp,
+        type: "empty",
+      });
     }
     if (Number(point.docks) === 0) {
       eventAreas.push({ x1: point.timestamp, x2: nextTimestamp, type: "full" });
@@ -122,35 +171,66 @@ function toHourlyTimeline(data, range) {
     start,
     end,
     firstTimestamp: snapshots.length ? firstTimestamp : null,
-    missingUntil,
+    missingUntil: snapshots.length ? Math.min(end, firstTimestamp) : end,
+    gaps: gaps.map((gap) => ({
+      x1: Math.max(gap.x1, start),
+      x2: Math.min(gap.x2, end),
+    })),
     eventAreas,
   };
 }
 
-export function TimelineChart({ data = [], height = 220, range = "available", capacity }) {
-  const { hourlyData, start, end, firstTimestamp, missingUntil, eventAreas } =
-    toHourlyTimeline(data, range);
+function tickStepFor(span) {
+  if (span <= 6 * HOUR_MS) return HOUR_MS;
+  if (span <= 12 * HOUR_MS) return 2 * HOUR_MS;
+  return 3 * HOUR_MS;
+}
+
+function formatTick(value) {
+  const date = new Date(Number(value));
+  const pad = (number) => String(number).padStart(2, "0");
+  return `${pad(date.getDate())}.${pad(date.getMonth() + 1)} ${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}`;
+}
+
+export function TimelineChart({
+  data = [],
+  height = 220,
+  range = "available",
+  capacity,
+}) {
+  const {
+    hourlyData,
+    start,
+    end,
+    firstTimestamp,
+    missingUntil,
+    gaps,
+    eventAreas,
+  } = toHourlyTimeline(data, range);
+  const tickStep = tickStepFor(end - start);
   const ticks = [start];
-  for (let tick = Math.ceil(start / HOUR_MS) * HOUR_MS; tick < end; tick += HOUR_MS) {
-    if (tick > start) ticks.push(tick);
+  for (
+    let tick = Math.ceil(start / tickStep) * tickStep;
+    tick < end;
+    tick += tickStep
+  ) {
+    // Skip ticks too close to the edge labels so they do not overlap
+    if (tick - start > tickStep / 3 && end - tick > tickStep / 3) {
+      ticks.push(tick);
+    }
   }
   if (end > start) ticks.push(end);
+  const firstPoint = hourlyData.find((point) => point.bikes !== null);
   const chartCapacity =
     capacity ??
-    (hourlyData.length
-      ? Number(hourlyData[0].bikes) + Number(hourlyData[0].docks)
-      : null);
-
-  const formatHour = (value) => {
-    const date = new Date(Number(value));
-    const day = String(date.getDate()).padStart(2, "0");
-    const month = String(date.getMonth() + 1).padStart(2, "0");
-    const hourLabel = String(date.getHours()).padStart(2, "0");
-    return `${day}.${month} ${hourLabel}:00`;
-  };
+    (firstPoint ? Number(firstPoint.bikes) + Number(firstPoint.docks) : null);
 
   if (!hourlyData.length) {
-    return <div className="timeline-chart-empty">Nincs elérhető idősoradat</div>;
+    return (
+      <div className="timeline-chart-empty">Nincs elérhető idősoradat</div>
+    );
   }
 
   return (
@@ -174,6 +254,22 @@ export function TimelineChart({ data = [], height = 220, range = "available", ca
             }}
           />
         )}
+        {gaps.map((gap) => (
+          <ReferenceArea
+            key={`gap-${gap.x1}`}
+            x1={gap.x1}
+            x2={gap.x2}
+            fill="#94a3b8"
+            fillOpacity={0.12}
+            strokeOpacity={0}
+            label={{
+              value: "Nincs adat",
+              position: "insideTop",
+              fill: "#64748b",
+              fontSize: 11,
+            }}
+          />
+        ))}
         {eventAreas.map((area) => (
           <ReferenceArea
             key={`${area.type}-${area.x1}`}
@@ -204,7 +300,7 @@ export function TimelineChart({ data = [], height = 220, range = "available", ca
           domain={[start, end]}
           ticks={ticks}
           interval="preserveStartEnd"
-          tickFormatter={formatHour}
+          tickFormatter={formatTick}
           tickMargin={8}
           tick={{ className: "chart-axis-tick" }}
         />
@@ -214,7 +310,7 @@ export function TimelineChart({ data = [], height = 220, range = "available", ca
         />
         <Tooltip content={<TimelineTooltip capacity={chartCapacity} />} />
         <Line
-          type="stepAfter"
+          type="monotone"
           dataKey="bikes"
           name="Kerékpárok"
           stroke="var(--green)"
@@ -222,7 +318,7 @@ export function TimelineChart({ data = [], height = 220, range = "available", ca
           dot={<ChangeDot field="bikes" fill="var(--green)" />}
         />
         <Line
-          type="stepAfter"
+          type="monotone"
           dataKey="docks"
           name="Szabad dokkolók"
           stroke="var(--blue)"
@@ -238,6 +334,7 @@ export function TimelineChart({ data = [], height = 220, range = "available", ca
 function TimelineTooltip({ active, payload, label, capacity }) {
   if (!active || !payload?.length) return null;
   const point = payload[0].payload;
+  if (point.bikes === null) return null;
   const totalCapacity = capacity ?? Number(point.bikes) + Number(point.docks);
   const occupancy = totalCapacity
     ? Math.round((Number(point.bikes) / totalCapacity) * 100)
@@ -250,13 +347,23 @@ function TimelineTooltip({ active, payload, label, capacity }) {
       <strong className="timeline-tooltip-time">
         {new Date(Number(label)).toLocaleString("hu-HU")}
       </strong>
-      <div>Kerékpárok: <b>{point.bikes}</b></div>
-      <div>Szabad dokkolók: <b>{point.docks}</b></div>
-      <div>Telítettség: <b>{occupancy}%</b></div>
+      <div>
+        Kerékpárok: <b>{point.bikes}</b>
+      </div>
+      <div>
+        Szabad dokkolók: <b>{point.docks}</b>
+      </div>
+      <div>
+        Telítettség: <b>{occupancy}%</b>
+      </div>
       {(isEmpty || isFull) && (
         <div className="timeline-tooltip-statuses">
-          {isEmpty && <span className="timeline-status timeline-status--empty">Üres</span>}
-          {isFull && <span className="timeline-status timeline-status--full">Tele</span>}
+          {isEmpty && (
+            <span className="timeline-status timeline-status--empty">Üres</span>
+          )}
+          {isFull && (
+            <span className="timeline-status timeline-status--full">Tele</span>
+          )}
         </div>
       )}
     </div>
@@ -265,7 +372,9 @@ function TimelineTooltip({ active, payload, label, capacity }) {
 
 function ChangeDot({ cx, cy, payload, fill, field }) {
   if (!payload?.changedFields?.includes(field)) return null;
-  return <circle cx={cx} cy={cy} r={4} fill={fill} stroke="white" strokeWidth={2} />;
+  return (
+    <circle cx={cx} cy={cy} r={4} fill={fill} stroke="white" strokeWidth={2} />
+  );
 }
 
 export function UsageCharts({ hourlyData = [], weeklyData = [] }) {
