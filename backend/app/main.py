@@ -4,7 +4,7 @@ from datetime import datetime
 
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
-from app.database_manager import get_bikes, get_bike, get_station, get_stations, get_station_history, get_station_events
+from app.database_manager import get_bikes, get_bike, get_station, get_stations, get_station_history, get_station_events, get_usage, ensure_network_activity
 from app.gbfs_poller import poll_gbfs
 from apscheduler.schedulers.background import BackgroundScheduler
 
@@ -13,6 +13,7 @@ logging.basicConfig(level=logging.INFO)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    ensure_network_activity()
     # poll every minute, starting immediately
     scheduler = BackgroundScheduler()
     scheduler.add_job(poll_gbfs, 'interval', minutes=1, next_run_time=datetime.now(), max_instances=1, coalesce=True)
@@ -56,6 +57,13 @@ def get_stations_endpoint():
 @app.get("/stations/events")
 def get_station_events_endpoint(hours: int = Query(24, ge=1, le=720)):
     return get_station_events(hours)
+
+@app.get("/analytics/usage")
+def get_usage_endpoint(days: int = Query(28, ge=1, le=90), station_id: str | None = None):
+    usage = get_usage(days, station_id)
+    if usage is None:
+        raise HTTPException(status_code=404, detail="Station not found")
+    return usage
 
 @app.get("/stations/{station_id}/history")
 def get_station_history_endpoint(station_id: str):

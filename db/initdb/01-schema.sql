@@ -49,3 +49,11 @@ CREATE TABLE IF NOT EXISTS bike_status (
 );
 
 CREATE INDEX IF NOT EXISTS bike_status_feed_updated_at_idx ON bike_status (feed_updated_at);
+
+-- One row per station_status snapshot: bikes that left docks network-wide since the
+-- previous snapshot. Precomputed at poll time so usage statistics stay fast.
+CREATE TABLE IF NOT EXISTS network_activity (
+    feed_updated_at TIMESTAMPTZ PRIMARY KEY,
+    departures INT NOT NULL,
+    interval_seconds INT NOT NULL
+);

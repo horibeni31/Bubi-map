@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import {
   Bar,
   BarChart,
@@ -15,6 +16,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { analyticsApi } from "../../services/analyticsApi";
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -377,44 +379,158 @@ function ChangeDot({ cx, cy, payload, fill, field }) {
   );
 }
 
-export function UsageCharts({ hourlyData = [], weeklyData = [] }) {
-  return (
-    <div className="usage-charts">
-      <div>
-        <h3>Kihasználtság napszak szerint</h3>
-        <ResponsiveContainer width="100%" height={190}>
-          <BarChart data={hourlyData}>
-            <CartesianGrid className="chart-grid" vertical={false} />
-            <XAxis
-              dataKey="name"
-              tick={{ className: "chart-axis-tick chart-axis-tick--small" }}
-            />
-            <YAxis
-              unit="%"
-              tick={{ className: "chart-axis-tick chart-axis-tick--small" }}
-            />
-            <Tooltip />
-            <Bar className="chart-bar chart-bar--hourly" dataKey="value" />
-          </BarChart>
-        </ResponsiveContainer>
+// Buckets with less data than this are drawn faded: their average is unreliable
+const LOW_COVERAGE_HOURS = 1;
+
+const NETWORK_OPTION = "network";
+
+export function UsageCharts({
+  stations = [],
+  selectedStation,
+  onSelect,
+  days = 28,
+}) {
+  const [showNetwork, setShowNetwork] = useState(false);
+  const [usage, setUsage] = useState(null);
+  const [error, setError] = useState(null);
+  const station = showNetwork ? null : selectedStation;
+  const stationId = station?.id ?? null;
+
+  useEffect(() => {
+    let isCurrentRequest = true;
+    setUsage(null);
+    setError(null);
+    analyticsApi
+      .getUsage(days, stationId)
+      .then((loadedUsage) => {
+        if (isCurrentRequest) setUsage(loadedUsage);
+      })
+      .catch((requestError) => {
+        if (isCurrentRequest) setError(requestError);
+      });
+    return () => {
+      isCurrentRequest = false;
+    };
+  }, [days, stationId]);
+
+  const selector = (
+    <label className="station-selector station-selector--inline usage-station-selector">
+      <span>Állomás</span>
+      <select
+        value={station ? station.id : NETWORK_OPTION}
+        onChange={(event) => {
+          if (event.target.value === NETWORK_OPTION) {
+            setShowNetwork(true);
+            return;
+          }
+          const nextStation = stations.find(
+            (item) => item.id === Number(event.target.value),
+          );
+          if (nextStation) {
+            setShowNetwork(false);
+            onSelect?.(nextStation);
+          }
+        }}
+      >
+        <option value={NETWORK_OPTION}>Teljes hálózat</option>
+        {stations.map((item) => (
+          <option key={item.id} value={item.id}>
+            {item.name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+
+  if (error) {
+    return (
+      <div className="usage-charts-wrap">
+        {selector}
+        <p className="chart-state chart-state--error">
+          Nem sikerült betölteni a kihasználtságot: {error.message}
+        </p>
       </div>
+    );
+  }
+  if (!usage) {
+    return (
+      <div className="usage-charts-wrap">
+        {selector}
+        <p className="chart-state">Kihasználtság betöltése…</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="usage-charts-wrap">
+      {selector}
+      <div className="usage-charts">
+        <UsageBarChart
+          title="Kihasználtság napszak szerint"
+          data={usage.hourly}
+          variant="hourly"
+        />
+        <UsageBarChart
+          title="Kihasználtság hét napja szerint"
+          data={usage.weekly}
+          variant="weekly"
+        />
+      </div>
+      <p className="usage-note">
+        Átlagos kölcsönzés (dokkolóból elvitt kerékpár) óránként{" "}
+        {station ? <b>{station.name}</b> : "a teljes hálózaton"}
+        {station ? " állomáson" : ""}, az utolsó {usage.days} nap adataiból. A
+        halvány oszlopok kevesebb mint {LOW_COVERAGE_HOURS} óra adatán
+        alapulnak.
+      </p>
+    </div>
+  );
+}
+
+function UsageBarChart({ title, data, variant }) {
+  return (
+    <div>
+      <h3>{title}</h3>
+      <ResponsiveContainer width="100%" height={190}>
+        <BarChart data={data}>
+          <CartesianGrid className="chart-grid" vertical={false} />
+          <XAxis
+            dataKey="name"
+            tick={{ className: "chart-axis-tick chart-axis-tick--small" }}
+          />
+          <YAxis
+            tick={{ className: "chart-axis-tick chart-axis-tick--small" }}
+          />
+          <Tooltip content={<UsageTooltip />} cursor={{ fillOpacity: 0.3 }} />
+          <Bar className={`chart-bar chart-bar--${variant}`} dataKey="value">
+            {data.map((point) => (
+              <Cell
+                key={point.name}
+                fillOpacity={point.hoursCovered < LOW_COVERAGE_HOURS ? 0.35 : 1}
+              />
+            ))}
+          </Bar>
+        </BarChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+function UsageTooltip({ active, payload }) {
+  if (!active || !payload?.length) return null;
+  const point = payload[0].payload;
+  return (
+    <div className="timeline-tooltip">
+      <strong className="timeline-tooltip-time">{point.name}</strong>
+      {point.value === null ? (
+        <div>Nincs adat</div>
+      ) : (
+        <div>
+          Kölcsönzés: <b>{point.value}</b> / óra
+        </div>
+      )}
       <div>
-        <h3>Kihasználtság hét napja szerint</h3>
-        <ResponsiveContainer width="100%" height={190}>
-          <BarChart data={weeklyData}>
-            <CartesianGrid className="chart-grid" vertical={false} />
-            <XAxis
-              dataKey="name"
-              tick={{ className: "chart-axis-tick chart-axis-tick--small" }}
-            />
-            <YAxis
-              unit="%"
-              tick={{ className: "chart-axis-tick chart-axis-tick--small" }}
-            />
-            <Tooltip />
-            <Bar className="chart-bar chart-bar--weekly" dataKey="value" />
-          </BarChart>
-        </ResponsiveContainer>
+        Adatlefedettség: <b>{point.hoursCovered}</b> óra
       </div>
     </div>
   );

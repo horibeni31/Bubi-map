@@ -7,22 +7,20 @@ import { StandaloneView } from "./views/StandaloneView";
 import { StationDetailView } from "./views/StationDetailView";
 import { navItems } from "./data/mockData";
 import { stationApi } from "./services/stationApi";
-import { analyticsApi } from "./services/analyticsApi";
 
 function App() {
   const [activeView, setActiveView] = useState("overview");
   const [stations, setStations] = useState([]);
-  const [analytics, setAnalytics] = useState(null);
   const [selectedStation, setSelectedStation] = useState(null);
   const [loadError, setLoadError] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    Promise.all([stationApi.getStations(), analyticsApi.getOverview()])
-      .then(([loadedStations, loadedAnalytics]) => {
+    stationApi
+      .getStations()
+      .then((loadedStations) => {
         setStations(loadedStations);
         setSelectedStation(loadedStations[0] || null);
-        setAnalytics(loadedAnalytics);
       })
       .catch((error) => setLoadError(error))
       .finally(() => setIsLoading(false));
@@ -39,7 +37,6 @@ function App() {
   ) : activeView === "overview" ? (
     <DashboardView
       stations={stations}
-      analytics={analytics}
       selectedStation={selectedStation}
       onSelect={setSelectedStation}
     />
@@ -53,13 +50,12 @@ function App() {
     <StandaloneView
       view={activeView}
       stations={stations}
-      analytics={analytics}
       selectedStation={selectedStation}
       onSelect={setSelectedStation}
     />
   );
 
-  if (isLoading || !analytics) {
+  if (isLoading) {
     return <div className="loading-state">Állomásadatok betöltése…</div>;
   }
 
