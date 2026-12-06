@@ -1,5 +1,4 @@
 import { MockWatermark } from "../components/common/MockWatermark";
-import { isAnalyticsMock } from "../services/analyticsApi";
 import { isStationDataMock } from "../services/stationApi";
 import { SectionTitle } from "../components/common/SectionTitle";
 import { UsageCharts } from "../components/charts/Charts";
@@ -7,13 +6,7 @@ import { StationMap } from "../components/map/StationMap";
 import { EventHeatmapMap } from "../components/map/EventHeatmapMap";
 import { StationTimelinePanel } from "../components/charts/StationTimelinePanel";
 
-export function StandaloneView({
-  view,
-  stations,
-  analytics,
-  selectedStation,
-  onSelect,
-}) {
+export function StandaloneView({ view, stations, selectedStation, onSelect }) {
   if (view === "map") {
     return (
       <section className="card full-map">
@@ -50,12 +43,11 @@ export function StandaloneView({
     return (
       <section className="card standalone usage-view">
         <SectionTitle>Átlagos kihasználtság</SectionTitle>
-        <MockWatermark active={isAnalyticsMock}>
-          <UsageCharts
-            hourlyData={analytics.hourlyUsage}
-            weeklyData={analytics.weeklyUsage}
-          />
-        </MockWatermark>
+        <UsageCharts
+          stations={stations}
+          selectedStation={selectedStation}
+          onSelect={onSelect}
+        />
       </section>
     );
   }

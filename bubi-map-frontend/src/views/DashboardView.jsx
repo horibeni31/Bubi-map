@@ -1,5 +1,4 @@
 import { MockWatermark } from "../components/common/MockWatermark";
-import { isAnalyticsMock } from "../services/analyticsApi";
 import { isStationDataMock } from "../services/stationApi";
 import { SectionTitle } from "../components/common/SectionTitle";
 import { StatCard } from "../components/common/StatCard";
@@ -10,7 +9,6 @@ import { StationTimelinePanel } from "../components/charts/StationTimelinePanel"
 
 export function DashboardView({
   stations,
-  analytics,
   selectedStation,
   onSelect,
 }) {
@@ -61,12 +59,11 @@ export function DashboardView({
       />
       <section className="card usage-card">
         <SectionTitle>Kihasználtság</SectionTitle>
-        <MockWatermark active={isAnalyticsMock}>
-          <UsageCharts
-            hourlyData={analytics.hourlyUsage}
-            weeklyData={analytics.weeklyUsage}
-          />
-        </MockWatermark>
+        <UsageCharts
+          stations={stations}
+          selectedStation={selectedStation}
+          onSelect={onSelect}
+        />
       </section>
       <section className="card events-card">
         <SectionTitle>Üres és tele események hőtérképe</SectionTitle>

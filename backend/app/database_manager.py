@@ -1,8 +1,11 @@
 import json
+import logging
 import os
 
 import psycopg2
 from psycopg2.extras import execute_values
+
+logger = logging.getLogger(__name__)
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://myuser:password@postgres:5432/bubi_map")
 
@@ -156,6 +159,123 @@ def get_station_events(hours: int = 24):
         conn.close()
 
 
+# Consecutive snapshots further apart than this are treated as missing data
+_MAX_SNAPSHOT_GAP_SECONDS = 10 * 60
+
+_NETWORK_ACTIVITY_DDL = """
+    CREATE TABLE IF NOT EXISTS network_activity (
+        feed_updated_at TIMESTAMPTZ PRIMARY KEY,
+        departures INT NOT NULL,
+        interval_seconds INT NOT NULL
+    )
+"""
+
+# Departures between each snapshot (feeds.t) and the one before it (feeds.prev_t):
+# the sum of drops in num_bikes_available over all stations. Rebalancing trucks are
+# included, they cannot be told apart from rentals.
+_NETWORK_ACTIVITY_INSERT = """
+    INSERT INTO network_activity (feed_updated_at, departures, interval_seconds)
+    SELECT feeds.t,
+           sum(GREATEST(prev.num_bikes_available - cur.num_bikes_available, 0)),
+           extract(epoch FROM feeds.t - feeds.prev_t)::int
+    FROM feeds
+    JOIN station_status cur ON cur.feed_updated_at = feeds.t
+    JOIN station_status prev
+        ON prev.station_id = cur.station_id AND prev.feed_updated_at = feeds.prev_t
+    GROUP BY feeds.t, feeds.prev_t
+    ON CONFLICT (feed_updated_at) DO NOTHING
+"""
+
+
+def ensure_network_activity():
+    """Create network_activity on databases that predate it and backfill it once."""
+    conn = connect_to_db()
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute(_NETWORK_ACTIVITY_DDL)
+            cur.execute("SELECT EXISTS (SELECT 1 FROM network_activity)")
+            if cur.fetchone()[0]:
+                return
+            cur.execute("""
+                WITH feeds AS (
+                    SELECT t, LAG(t) OVER (ORDER BY t) AS prev_t
+                    FROM (SELECT DISTINCT feed_updated_at AS t FROM station_status) f
+                )
+            """ + _NETWORK_ACTIVITY_INSERT)
+            logger.info("Backfilled network_activity with %d snapshots", cur.rowcount)
+    finally:
+        conn.close()
+
+
+# Per-station departures, computed from that station's consecutive snapshots.
+# Uses the station_status primary key, so it stays fast without precomputation.
+_STATION_ACTIVITY = """
+    SELECT feed_updated_at,
+           GREATEST(LAG(num_bikes_available) OVER w - num_bikes_available, 0) AS departures,
+           extract(epoch FROM feed_updated_at - LAG(feed_updated_at) OVER w) AS interval_seconds
+    FROM station_status
+    WHERE station_id = %(station_id)s
+      AND feed_updated_at >= now() - make_interval(days => %(days)s)
+    WINDOW w AS (ORDER BY feed_updated_at)
+"""
+
+
+def get_usage(days: int = 28, station_id: str | None = None):
+    """Average bike departures per hour, by time of day (3-hour buckets) and weekday.
+
+    For the whole network, or for one station when station_id is given (None if that
+    station does not exist). Totals are divided by the hours of data actually collected
+    in each bucket, so gaps in polling do not skew the result. Times are in
+    Europe/Budapest.
+    """
+    source = "network_activity" if station_id is None else f"({_STATION_ACTIVITY}) station_activity"
+    conn = connect_to_db()
+    try:
+        with conn.cursor() as cur:
+            if station_id is not None:
+                cur.execute("SELECT 1 FROM stations WHERE station_id = %s", (station_id,))
+                if cur.fetchone() is None:
+                    return None
+            cur.execute(f"""
+                WITH activity AS (
+                    SELECT feed_updated_at AT TIME ZONE 'Europe/Budapest' AS lt,
+                           departures, interval_seconds
+                    FROM {source}
+                    WHERE feed_updated_at >= now() - make_interval(days => %(days)s)
+                      AND interval_seconds <= %(max_gap)s
+                )
+                SELECT 'hourly', floor(extract(hour FROM lt) / 3)::int,
+                       sum(interval_seconds) / 3600.0, sum(departures)
+                FROM activity GROUP BY 2
+                UNION ALL
+                SELECT 'weekly', extract(isodow FROM lt)::int,
+                       sum(interval_seconds) / 3600.0, sum(departures)
+                FROM activity GROUP BY 2
+            """, {"days": days, "station_id": station_id, "max_gap": _MAX_SNAPSHOT_GAP_SECONDS})
+            rows = {(kind, bucket): (hours, departures) for kind, bucket, hours, departures in cur.fetchall()}
+
+        def series(kind, buckets):
+            result = []
+            for bucket in buckets:
+                hours, departures = rows.get((kind, bucket), (0, 0))
+                hours = float(hours)
+                result.append({
+                    "bucket": bucket,
+                    "departures_per_hour": round(float(departures) / hours, 2) if hours > 0 else None,
+                    "hours_covered": round(hours, 1),
+                })
+            return result
+
+        return {
+            "days": days,
+            "station_id": station_id,
+            "hourly": series("hourly", range(8)),  # 0 = 00-03, ..., 7 = 21-24
+            "weekly": series("weekly", range(1, 8)),  # ISO weekday, 1 = Monday
+        }
+    finally:
+        conn.close()
+
+
 def connect_to_db():
     return psycopg2.connect(DATABASE_URL)
 
@@ -214,6 +334,15 @@ def save_snapshot(vehicle_types: list, stations: list, station_status: dict, bik
                  s["is_installed"], s["is_renting"], s["is_returning"])
                 for s in station_status["data"]["stations"]
             ], template="(%s, to_timestamp(%s), to_timestamp(%s), %s, %s, %s, %s, %s, %s)")
+
+            # Departures since the previous snapshot, for usage statistics
+            cur.execute("""
+                WITH feeds AS (
+                    SELECT to_timestamp(%s) AS t,
+                           (SELECT max(feed_updated_at) FROM station_status
+                            WHERE feed_updated_at < to_timestamp(%s)) AS prev_t
+                )
+            """ + _NETWORK_ACTIVITY_INSERT, (station_status["last_updated"], station_status["last_updated"]))
 
             cur.execute(
                 "SELECT 1 FROM bike_status WHERE feed_updated_at = to_timestamp(%s) LIMIT 1",
