@@ -541,7 +541,7 @@ h1 {
 }
 .flow-content {
   display: grid;
-  grid-template-columns: 1fr 190px;
+  grid-template-columns: 1fr 220px;
   gap: 13px;
 }
 .flow-map {
@@ -982,4 +982,44 @@ h1 {
 }
 .usage-station-selector {
   margin-bottom: 10px;
+}
+
+/* Flow panel side column */
+.flow-side {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.flow-window-switch {
+  align-self: flex-start;
+}
+.flow-ranking-title {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+.flow-content li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.flow-ranking-station {
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.flow-ranking-station:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+.flow-ranking-empty {
+  font-style: italic;
 }
