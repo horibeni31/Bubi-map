@@ -168,6 +168,62 @@ def _station_exists(cur, station_id: str) -> bool:
     return cur.fetchone() is not None
 
 
+def get_station_flows(hours: int = 24):
+    """Net bike flow per station over the last `hours` hours.
+
+    Net flow is the station's bike count at its last snapshot in the window minus the
+    count at its first one: positive means bikes accumulated there, negative means they
+    drained away. Rebalancing trucks are included. Two primary-key lookups per station,
+    so it stays fast however long the window is.
+    """
+    conn = connect_to_db()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT s.station_id, s.name, s.latitude, s.longitude,
+                       first.num_bikes_available, last.num_bikes_available,
+                       first.feed_updated_at, last.feed_updated_at
+                FROM stations s
+                CROSS JOIN LATERAL (
+                    SELECT feed_updated_at, num_bikes_available
+                    FROM station_status
+                    WHERE station_id = s.station_id
+                      AND feed_updated_at >= now() - make_interval(hours => %(hours)s)
+                    ORDER BY feed_updated_at ASC
+                    LIMIT 1
+                ) first
+                CROSS JOIN LATERAL (
+                    SELECT feed_updated_at, num_bikes_available
+                    FROM station_status
+                    WHERE station_id = s.station_id
+                      AND feed_updated_at >= now() - make_interval(hours => %(hours)s)
+                    ORDER BY feed_updated_at DESC
+                    LIMIT 1
+                ) last
+                ORDER BY last.num_bikes_available - first.num_bikes_available DESC, s.name
+            """, {"hours": hours})
+            return {
+                "hours": hours,
+                "stations": [
+                    {
+                        "station_id": station_id,
+                        "name": name,
+                        "lat": float(lat),
+                        "lon": float(lon),
+                        "start_bikes": start_bikes,
+                        "end_bikes": end_bikes,
+                        "net_flow": end_bikes - start_bikes,
+                        "start_at": start_at.isoformat(),
+                        "end_at": end_at.isoformat(),
+                    }
+                    for station_id, name, lat, lon, start_bikes, end_bikes, start_at, end_at
+                    in cur.fetchall()
+                ],
+            }
+    finally:
+        conn.close()
+
+
 def get_station_utilization(station_id: str, hours: int = 24):
     """Average fill level of a station over the last `hours` hours, in percent.
 

@@ -3,6 +3,7 @@ import { isStationDataMock } from "../services/stationApi";
 import { SectionTitle } from "../components/common/SectionTitle";
 import { UsageCharts } from "../components/charts/Charts";
 import { StationMap } from "../components/map/StationMap";
+import { FlowPanel } from "../components/map/FlowPanel";
 import { EventHeatmapMap } from "../components/map/EventHeatmapMap";
 import { StationTimelinePanel } from "../components/charts/StationTimelinePanel";
 
@@ -55,29 +56,11 @@ export function StandaloneView({ view, stations, selectedStation, onSelect }) {
     return (
       <section className="card standalone">
         <SectionTitle>Forgalom – nettó áramlás (béta)</SectionTitle>
-        <div className="flow-content">
-          <div className="flow-map">
-            <StationMap
-              stations={stations}
-              selectedStation={selectedStation}
-              onSelect={onSelect}
-            />
-          </div>
-          {/* Hardcoded ranking */}
-          <MockWatermark>
-            <ol>
-              <li>
-                Müegyetem rakpart <b>+42</b>
-              </li>
-              <li>
-                WestEnd <b>+38</b>
-              </li>
-              <li>
-                Keleti pályaudvar <b>+31</b>
-              </li>
-            </ol>
-          </MockWatermark>
-        </div>
+        <FlowPanel
+          stations={stations}
+          selectedStation={selectedStation}
+          onSelect={onSelect}
+        />
       </section>
     );
   }

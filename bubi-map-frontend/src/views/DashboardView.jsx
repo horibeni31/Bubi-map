@@ -4,6 +4,7 @@ import { SectionTitle } from "../components/common/SectionTitle";
 import { StatCard } from "../components/common/StatCard";
 import { UsageCharts } from "../components/charts/Charts";
 import { StationMap } from "../components/map/StationMap";
+import { FlowPanel } from "../components/map/FlowPanel";
 import { EventHeatmapMap } from "../components/map/EventHeatmapMap";
 import { StationTimelinePanel } from "../components/charts/StationTimelinePanel";
 
@@ -73,43 +74,13 @@ export function DashboardView({
         <SectionTitle>
           Forgalom – nettó áramlás <small>(béta)</small>
         </SectionTitle>
-        <div className="flow-content">
-          <div className="flow-map">
-            <StationMap
-              stations={stations}
-              selectedStation={selectedStation}
-              onSelect={onSelect}
-              compact
-            />
-          </div>
-          {/* Hardcoded ranking */}
-          <MockWatermark>
-            <FlowRanking />
-          </MockWatermark>
-        </div>
+        <FlowPanel
+          stations={stations}
+          selectedStation={selectedStation}
+          onSelect={onSelect}
+          compact
+        />
       </section>
     </div>
-  );
-}
-
-function FlowRanking() {
-  return (
-    <ol>
-      <li>
-        Müegyetem rakpart <b>+42</b>
-      </li>
-      <li>
-        WestEnd <b>+38</b>
-      </li>
-      <li>
-        Keleti pályaudvar <b>+31</b>
-      </li>
-      <li>
-        Deák Ferenc tér <em>−37</em>
-      </li>
-      <li>
-        Nyugati tér <em>−28</em>
-      </li>
-    </ol>
   );
 }

@@ -51,6 +51,9 @@ export const analyticsApi = {
       weekly: response.weekly.map(toPoint(WEEKDAY_LABELS)),
     };
   },
+  async getFlows(hours = 24) {
+    return request(`/stations/flows?hours=${hours}`);
+  },
   async getEventHeatmap(hours = 24) {
     return request(`/stations/events?hours=${hours}`);
   },
