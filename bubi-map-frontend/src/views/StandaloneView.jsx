@@ -6,8 +6,15 @@ import { StationMap } from "../components/map/StationMap";
 import { FlowPanel } from "../components/map/FlowPanel";
 import { EventHeatmapMap } from "../components/map/EventHeatmapMap";
 import { StationTimelinePanel } from "../components/charts/StationTimelinePanel";
+import { RebalancingReport } from "../components/reports/RebalancingReport";
 
-export function StandaloneView({ view, stations, selectedStation, onSelect }) {
+export function StandaloneView({
+  view,
+  stations,
+  selectedStation,
+  onSelect,
+  onOpenStation,
+}) {
   if (view === "map") {
     return (
       <section className="card full-map">
@@ -64,13 +71,5 @@ export function StandaloneView({ view, stations, selectedStation, onSelect }) {
       </section>
     );
   }
-  return (
-    <section className="card standalone">
-      <SectionTitle>Jelentések</SectionTitle>
-      <p className="empty-state">
-        A jelentések nézet a backend-analitikára vár. A navigáció és a
-        megjelenítési keret már elkészült.
-      </p>
-    </section>
-  );
+  return <RebalancingReport onOpenStation={onOpenStation} />;
 }

@@ -30,6 +30,13 @@ function App() {
     () => navItems.find(([id]) => id === activeView)?.[1] || "Áttekintés",
     [activeView],
   );
+  const openStation = (stationId) => {
+    const station = stations.find((item) => item.id === stationId);
+    if (station) {
+      setSelectedStation(station);
+      setActiveView("stations");
+    }
+  };
   const content = loadError ? (
     <p className="empty-state">
       Nem sikerült betölteni az állomásadatokat: {loadError.message}
@@ -52,6 +59,7 @@ function App() {
       stations={stations}
       selectedStation={selectedStation}
       onSelect={setSelectedStation}
+      onOpenStation={openStation}
     />
   );
 

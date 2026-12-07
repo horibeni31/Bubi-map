@@ -91,4 +91,25 @@ export const analyticsApi = {
       intensity: totals[index] === 0 ? 0 : Math.ceil((totals[index] / max) * 4),
     }));
   },
+  // Stations that are often empty and/or full, most bikes needed first
+  async getRebalancingReport(days = 7, minShare = 0.5) {
+    const params = new URLSearchParams({ days, min_share: minShare });
+    const response = await request(`/analytics/rebalancing?${params}`);
+    return response.stations.map((station) => ({
+      id: Number(station.station_id),
+      name: station.name,
+      capacity: station.capacity,
+      bikes: station.num_bikes_available,
+      docks: station.num_docks_available,
+      action: station.action,
+      emptyShare: station.empty_share,
+      fullShare: station.full_share,
+      emptyEvents: station.empty_events,
+      fullEvents: station.full_events,
+      peakEmpty: HOUR_BUCKET_LABELS[station.peak_empty_bucket] ?? null,
+      peakFull: HOUR_BUCKET_LABELS[station.peak_full_bucket] ?? null,
+      suggestedMove: station.suggested_move,
+      hoursCovered: station.hours_covered,
+    }));
+  },
 };

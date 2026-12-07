@@ -4,7 +4,7 @@ from datetime import datetime
 
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
-from app.database_manager import get_bikes, get_bike, get_station, get_stations, get_station_history, get_station_events, get_station_utilization, get_station_weekly_events, get_usage, ensure_network_activity, get_station_flows
+from app.database_manager import get_bikes, get_bike, get_station, get_stations, get_station_history, get_station_events, get_station_utilization, get_station_weekly_events, get_rebalancing_report, get_usage, ensure_network_activity, get_station_flows
 from app.gbfs_poller import poll_gbfs
 from apscheduler.schedulers.background import BackgroundScheduler
 
@@ -68,6 +68,10 @@ def get_usage_endpoint(days: int = Query(28, ge=1, le=90), station_id: str | Non
 @app.get("/stations/flows")
 def get_station_flows_endpoint(hours: int = Query(24, ge=1, le=720)):
     return get_station_flows(hours)
+
+@app.get("/analytics/rebalancing")
+def get_rebalancing_endpoint(days: int = Query(7, ge=1, le=30), min_share: float = Query(0.5, gt=0, le=1)):
+    return get_rebalancing_report(days, min_share)
 
 @app.get("/stations/{station_id}/history")
 def get_station_history_endpoint(station_id: str):

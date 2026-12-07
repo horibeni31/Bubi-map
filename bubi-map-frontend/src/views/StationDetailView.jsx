@@ -132,7 +132,7 @@ export function StationDetailView({ station, stations = [], onSelect }) {
             <>
               <Gauge value={utilization.value} caption="Átlagos telítettség" />
               {utilization.hoursCovered < utilization.hours && (
-                <p className="chart-state">
+                <p className="chart-note">
                   {utilization.hoursCovered} óra adat alapján (utolsó{" "}
                   {utilization.hours} óra)
                 </p>
