@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import os
 
 import psycopg2
@@ -262,6 +263,122 @@ def get_station_utilization(station_id: str, hours: int = 24):
             }
     finally:
         conn.close()
+
+
+def get_rebalancing_report(days: int = 7, min_share: float = 0.5):
+    """Stations that are empty and/or full for a large share of the time.
+
+    For each station the time spent empty (no bikes) and full (no free docks) over the
+    last `days` days is measured, time-weighted as in get_station_utilization. A station
+    is reported when either share reaches min_share:
+      - "supply": often empty, bikes should be brought there
+      - "remove": often full, bikes should be taken away
+      - "both": often empty and often full, needs attention in both directions
+    Stations that never report a free dock have no usable dock data and are not
+    checked for being full. peak_*_bucket is the 3-hour slot (0 = 00-03, ...,
+    7 = 21-24, Europe/Budapest) in which the station is most often empty/full, or
+    None if no slot stands out. With min_share above 0.5 no station can be "both".
+    suggested_move is the number of bikes to bring (+) or take away (-) right now
+    to bring the station to half of its working docks, in the reported direction only.
+    """
+    conn = connect_to_db()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                WITH states AS (
+                    SELECT station_id,
+                           floor(extract(hour FROM feed_updated_at AT TIME ZONE 'Europe/Budapest') / 3)::int AS bucket,
+                           num_bikes_available = 0 AS is_empty,
+                           num_docks_available = 0 AS is_full,
+                           num_docks_available > 0 AS has_docks,
+                           LAG(num_bikes_available = 0) OVER w AS was_empty,
+                           LAG(num_docks_available = 0) OVER w AS was_full,
+                           extract(epoch FROM LEAD(feed_updated_at) OVER w - feed_updated_at) AS seconds
+                    FROM station_status
+                    WHERE feed_updated_at >= now() - make_interval(days => %(days)s)
+                      AND is_installed
+                    WINDOW w AS (PARTITION BY station_id ORDER BY feed_updated_at)
+                )
+                SELECT station_id, bucket,
+                       coalesce(sum(seconds) FILTER (WHERE seconds <= %(max_gap)s), 0),
+                       coalesce(sum(seconds) FILTER (WHERE seconds <= %(max_gap)s AND is_empty), 0),
+                       coalesce(sum(seconds) FILTER (WHERE seconds <= %(max_gap)s AND is_full), 0),
+                       count(*) FILTER (WHERE is_empty AND NOT was_empty),
+                       count(*) FILTER (WHERE is_full AND NOT was_full),
+                       bool_or(has_docks)
+                FROM states
+                GROUP BY station_id, bucket
+            """, {"days": days, "max_gap": _MAX_SNAPSHOT_GAP_SECONDS})
+
+            per_station = {}
+            for station_id, bucket, total_s, empty_s, full_s, empty_ev, full_ev, has_docks in cur.fetchall():
+                s = per_station.setdefault(station_id, {
+                    "total_s": 0.0, "empty_s": 0.0, "full_s": 0.0,
+                    "empty_events": 0, "full_events": 0, "has_docks": False, "buckets": {},
+                })
+                s["total_s"] += float(total_s)
+                s["empty_s"] += float(empty_s)
+                s["full_s"] += float(full_s)
+                s["empty_events"] += empty_ev
+                s["full_events"] += full_ev
+                s["has_docks"] = s["has_docks"] or bool(has_docks)
+                s["buckets"][bucket] = (float(total_s), float(empty_s), float(full_s))
+
+            cur.execute(_STATION_QUERY)
+            current = {row[0]: _station_row_to_dict(row) for row in cur.fetchall()}
+    finally:
+        conn.close()
+
+    def peak_bucket(buckets, index):
+        # None when no slot stands out, e.g. a station that is empty all day
+        shares = {b: v[index] / v[0] for b, v in buckets.items() if v[0] > 0}
+        if not shares or max(shares.values()) - min(shares.values()) < 0.05:
+            return None
+        return max(shares, key=shares.get)
+
+    report = []
+    for station_id, s in per_station.items():
+        if s["total_s"] == 0 or station_id not in current:
+            continue
+        empty_share = s["empty_s"] / s["total_s"]
+        full_share = s["full_s"] / s["total_s"] if s["has_docks"] else 0.0
+        needs_bikes = empty_share >= min_share
+        needs_docks = full_share >= min_share
+        if not (needs_bikes or needs_docks):
+            continue
+
+        station = current[station_id]
+        bikes = station["num_bikes_available"] or 0
+        docks = station["num_docks_available"] or 0
+        # Positive: bring bikes, negative: take away. Rounded away from zero, so a
+        # station with a single working dock still gets a suggestion.
+        diff = (bikes + docks) / 2 - bikes
+        move = math.ceil(diff) if diff > 0 else -math.ceil(-diff)
+        if (move > 0 and not needs_bikes) or (move < 0 and not needs_docks):
+            move = 0
+
+        report.append({
+            "station_id": station_id,
+            "name": station["name"],
+            "lat": station["lat"],
+            "lon": station["lon"],
+            "capacity": station["capacity"],
+            "num_bikes_available": station["num_bikes_available"],
+            "num_docks_available": station["num_docks_available"],
+            "action": "both" if needs_bikes and needs_docks else "supply" if needs_bikes else "remove",
+            "empty_share": round(empty_share, 3),
+            "full_share": round(full_share, 3),
+            "empty_events": s["empty_events"],
+            "full_events": s["full_events"],
+            "peak_empty_bucket": peak_bucket(s["buckets"], 1),
+            "peak_full_bucket": peak_bucket(s["buckets"], 2) if s["has_docks"] else None,
+            "suggested_move": move,
+            "hours_covered": round(s["total_s"] / 3600, 1),
+        })
+
+    # Most bikes needed first; ties (and removals) by how often the station is empty/full
+    report.sort(key=lambda r: (r["suggested_move"], max(r["empty_share"], r["full_share"])), reverse=True)
+    return {"days": days, "min_share": min_share, "stations": report}
 
 
 def get_station_weekly_events(station_id: str, days: int = 28):
