@@ -349,7 +349,9 @@ h1 {
   color: var(--ink);
   font-size: 12px;
   outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
 }
 .section-title select.timeline-station-select:focus-visible {
   border-color: #94a3b8;
@@ -498,6 +500,16 @@ h1 {
   aspect-ratio: 1.5;
   border-radius: 3px;
   background: #dff0fa;
+}
+.heatmap-label {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--muted);
+  text-align: center;
+  white-space: nowrap;
+}
+.heatmap-grid > .heatmap-label:nth-child(8n + 9) {
+  text-align: right;
 }
 .heatmap-grid .heat-1 {
   background: #b5e8dd;

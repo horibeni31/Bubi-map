@@ -162,6 +162,101 @@ def get_station_events(hours: int = 24):
 # Consecutive snapshots further apart than this are treated as missing data
 _MAX_SNAPSHOT_GAP_SECONDS = 10 * 60
 
+
+def _station_exists(cur, station_id: str) -> bool:
+    cur.execute("SELECT 1 FROM stations WHERE station_id = %s", (station_id,))
+    return cur.fetchone() is not None
+
+
+def get_station_utilization(station_id: str, hours: int = 24):
+    """Average fill level of a station over the last `hours` hours, in percent.
+
+    Fill level is num_bikes_available / (num_bikes_available + num_docks_available),
+    i.e. the share of working docks holding a bike. The average is time-weighted:
+    each snapshot's value counts for the time until the next snapshot, and gaps
+    longer than _MAX_SNAPSHOT_GAP_SECONDS are left out. value is None when there
+    is no usable data. Returns None if the station does not exist.
+    """
+    conn = connect_to_db()
+    try:
+        with conn.cursor() as cur:
+            if not _station_exists(cur, station_id):
+                return None
+            cur.execute("""
+                WITH snapshots AS (
+                    SELECT num_bikes_available::float
+                               / NULLIF(num_bikes_available + COALESCE(num_docks_available, 0), 0) AS fill,
+                           extract(epoch FROM LEAD(feed_updated_at) OVER w - feed_updated_at) AS seconds
+                    FROM station_status
+                    WHERE station_id = %(station_id)s
+                      AND feed_updated_at >= now() - make_interval(hours => %(hours)s)
+                      AND is_installed
+                    WINDOW w AS (ORDER BY feed_updated_at)
+                )
+                SELECT sum(fill * seconds) / NULLIF(sum(seconds), 0), sum(seconds) / 3600.0
+                FROM snapshots
+                WHERE fill IS NOT NULL AND seconds <= %(max_gap)s
+            """, {"station_id": station_id, "hours": hours, "max_gap": _MAX_SNAPSHOT_GAP_SECONDS})
+            fill, hours_covered = cur.fetchone()
+            return {
+                "station_id": station_id,
+                "hours": hours,
+                "value": round(fill * 100) if fill is not None else None,
+                "hours_covered": round(float(hours_covered or 0), 1),
+            }
+    finally:
+        conn.close()
+
+
+def get_station_weekly_events(station_id: str, days: int = 28):
+    """Empty/full events of one station by weekday and time of day (3-hour buckets).
+
+    Events are defined as in get_station_events. Returns all 7 x 8 cells, ordered by
+    bucket then weekday, with zero counts where nothing happened. Times are in
+    Europe/Budapest. Returns None if the station does not exist.
+    """
+    conn = connect_to_db()
+    try:
+        with conn.cursor() as cur:
+            if not _station_exists(cur, station_id):
+                return None
+            cur.execute("""
+                WITH states AS (
+                    SELECT feed_updated_at AT TIME ZONE 'Europe/Budapest' AS lt,
+                           num_bikes_available = 0 AS is_empty,
+                           num_docks_available = 0 AS is_full,
+                           LAG(num_bikes_available = 0) OVER w AS was_empty,
+                           LAG(num_docks_available = 0) OVER w AS was_full
+                    FROM station_status
+                    WHERE station_id = %s
+                      AND feed_updated_at >= now() - make_interval(days => %s)
+                      AND is_installed
+                    WINDOW w AS (ORDER BY feed_updated_at)
+                )
+                SELECT extract(isodow FROM lt)::int, floor(extract(hour FROM lt) / 3)::int,
+                       count(*) FILTER (WHERE is_empty AND NOT was_empty),
+                       count(*) FILTER (WHERE is_full AND NOT was_full)
+                FROM states
+                GROUP BY 1, 2
+            """, (station_id, days))
+            counts = {(weekday, bucket): (empty, full) for weekday, bucket, empty, full in cur.fetchall()}
+            return {
+                "station_id": station_id,
+                "days": days,
+                "cells": [
+                    {
+                        "weekday": weekday,  # ISO weekday, 1 = Monday
+                        "bucket": bucket,  # 0 = 00-03, ..., 7 = 21-24
+                        "empty_events": counts.get((weekday, bucket), (0, 0))[0],
+                        "full_events": counts.get((weekday, bucket), (0, 0))[1],
+                    }
+                    for bucket in range(8)
+                    for weekday in range(1, 8)
+                ],
+            }
+    finally:
+        conn.close()
+
 _NETWORK_ACTIVITY_DDL = """
     CREATE TABLE IF NOT EXISTS network_activity (
         feed_updated_at TIMESTAMPTZ PRIMARY KEY,
@@ -232,10 +327,8 @@ def get_usage(days: int = 28, station_id: str | None = None):
     conn = connect_to_db()
     try:
         with conn.cursor() as cur:
-            if station_id is not None:
-                cur.execute("SELECT 1 FROM stations WHERE station_id = %s", (station_id,))
-                if cur.fetchone() is None:
-                    return None
+            if station_id is not None and not _station_exists(cur, station_id):
+                return None
             cur.execute(f"""
                 WITH activity AS (
                     SELECT feed_updated_at AT TIME ZONE 'Europe/Budapest' AS lt,

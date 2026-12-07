@@ -4,7 +4,7 @@ from datetime import datetime
 
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
-from app.database_manager import get_bikes, get_bike, get_station, get_stations, get_station_history, get_station_events, get_usage, ensure_network_activity
+from app.database_manager import get_bikes, get_bike, get_station, get_stations, get_station_history, get_station_events, get_station_utilization, get_station_weekly_events, get_usage, ensure_network_activity
 from app.gbfs_poller import poll_gbfs
 from apscheduler.schedulers.background import BackgroundScheduler
 
@@ -71,3 +71,17 @@ def get_station_history_endpoint(station_id: str):
     if history is None:
         raise HTTPException(status_code=404, detail="Station not found")
     return history
+
+@app.get("/stations/{station_id}/utilization")
+def get_station_utilization_endpoint(station_id: str, hours: int = Query(24, ge=1, le=720)):
+    utilization = get_station_utilization(station_id, hours)
+    if utilization is None:
+        raise HTTPException(status_code=404, detail="Station not found")
+    return utilization
+
+@app.get("/stations/{station_id}/events")
+def get_station_weekly_events_endpoint(station_id: str, days: int = Query(28, ge=1, le=90)):
+    events = get_station_weekly_events(station_id, days)
+    if events is None:
+        raise HTTPException(status_code=404, detail="Station not found")
+    return events
