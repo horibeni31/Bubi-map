@@ -8,14 +8,15 @@ import {
 import { statusInfo } from "../data/mockData";
 import {
   analyticsApi,
-  isAnalyticsMock,
+  HOUR_BUCKET_LABELS,
   isStationHistoryMock,
+  WEEKDAY_LABELS,
 } from "../services/analyticsApi";
 import { MockWatermark } from "../components/common/MockWatermark";
 
 export function StationDetailView({ station, stations = [], onSelect }) {
   const [history, setHistory] = useState([]);
-  const [utilization, setUtilization] = useState(0);
+  const [utilization, setUtilization] = useState(null);
   const [events, setEvents] = useState([]);
   const [isHistoryLoading, setIsHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState(null);
@@ -123,10 +124,20 @@ export function StationDetailView({ station, stations = [], onSelect }) {
             <p className="chart-state chart-state--error">
               Nem sikerült betölteni a kihasználtságot.
             </p>
+          ) : utilization.value === null ? (
+            <p className="chart-state">
+              Nincs adat az utolsó {utilization.hours} órából.
+            </p>
           ) : (
-            <MockWatermark active={isAnalyticsMock}>
-              <Gauge value={utilization} />
-            </MockWatermark>
+            <>
+              <Gauge value={utilization.value} caption="Átlagos telítettség" />
+              {utilization.hoursCovered < utilization.hours && (
+                <p className="chart-state">
+                  {utilization.hoursCovered} óra adat alapján (utolsó{" "}
+                  {utilization.hours} óra)
+                </p>
+              )}
+            </>
           )}
         </section>
         <section className="card">
@@ -138,9 +149,11 @@ export function StationDetailView({ station, stations = [], onSelect }) {
               Nem sikerült betölteni az eseményeket.
             </p>
           ) : (
-            <MockWatermark active={isAnalyticsMock}>
-              <EventHeatmap events={events} />
-            </MockWatermark>
+            <EventHeatmap
+              events={events}
+              columnLabels={WEEKDAY_LABELS.slice(1)}
+              rowLabels={HOUR_BUCKET_LABELS}
+            />
           )}
         </section>
       </div>

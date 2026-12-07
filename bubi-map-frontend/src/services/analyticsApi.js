@@ -1,12 +1,8 @@
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "/api";
-// The station utilization gauge and event grid have no backend endpoints yet,
-// so they stay on mock data unless explicitly turned off.
-const USE_MOCK_DATA = import.meta.env.VITE_USE_MOCK_ANALYTICS !== "false";
 
-export const isAnalyticsMock = USE_MOCK_DATA;
 export const isStationHistoryMock = false;
 
-const HOUR_BUCKET_LABELS = [
+export const HOUR_BUCKET_LABELS = [
   "0-3",
   "3-6",
   "6-9",
@@ -17,7 +13,7 @@ const HOUR_BUCKET_LABELS = [
   "21-24",
 ];
 // Indexed by ISO weekday (1 = Monday)
-const WEEKDAY_LABELS = [
+export const WEEKDAY_LABELS = [
   null,
   "Hét",
   "Kedd",
@@ -62,19 +58,34 @@ export const analyticsApi = {
     const response = await request(`/stations/${stationId}/history`);
     return response.history;
   },
-  async getStationUtilization(stationId) {
-    if (USE_MOCK_DATA) {
-      return Math.min(92, 48 + ((stationId * 11) % 35));
-    }
-    const response = await request(`/stations/${stationId}/utilization`);
-    return response.value;
+  // Time-weighted average fill level (%) over the last `hours` hours;
+  // value is null when there is no usable data
+  async getStationUtilization(stationId, hours = 24) {
+    const response = await request(
+      `/stations/${stationId}/utilization?hours=${hours}`,
+    );
+    return {
+      value: response.value,
+      hours: response.hours,
+      hoursCovered: response.hours_covered,
+    };
   },
-  async getStationEvents(stationId) {
-    if (USE_MOCK_DATA) {
-      return Array.from({ length: 35 }, (_, index) => ({
-        intensity: (index * (stationId + 2) + stationId) % 5,
-      }));
-    }
-    return request(`/stations/${stationId}/events`);
+  // Empty/full events by weekday x 3-hour bucket, ordered bucket-major so they
+  // fill a 7-column grid row by row. intensity is 0-4, relative to the busiest cell.
+  async getStationEvents(stationId, days = 28) {
+    const response = await request(
+      `/stations/${stationId}/events?days=${days}`,
+    );
+    const totals = response.cells.map(
+      (cell) => cell.empty_events + cell.full_events,
+    );
+    const max = Math.max(0, ...totals);
+    return response.cells.map((cell, index) => ({
+      weekday: cell.weekday,
+      bucket: cell.bucket,
+      emptyEvents: cell.empty_events,
+      fullEvents: cell.full_events,
+      intensity: totals[index] === 0 ? 0 : Math.ceil((totals[index] / max) * 4),
+    }));
   },
 };

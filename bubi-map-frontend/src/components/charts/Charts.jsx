@@ -536,7 +536,7 @@ function UsageTooltip({ active, payload }) {
   );
 }
 
-export function Gauge({ value = 0 }) {
+export function Gauge({ value = 0, caption = "Átlagos kihasználtság" }) {
   return (
     <div className="gauge-wrap">
       <ResponsiveContainer width={128} height={128}>
@@ -556,18 +556,45 @@ export function Gauge({ value = 0 }) {
         </PieChart>
       </ResponsiveContainer>
       <strong>{value}%</strong>
-      <span>Átlagos kihasználtság</span>
+      <span>{caption}</span>
     </div>
   );
 }
 
-export function EventHeatmap({ events = [] }) {
+// events: one cell per (row, column), row-major; columnLabels and rowLabels
+// are drawn along the top and left edges.
+export function EventHeatmap({
+  events = [],
+  columnLabels = [],
+  rowLabels = [],
+}) {
+  const columns = columnLabels.length;
   return (
     <div className="heatmap">
-      <div className="heatmap-grid">
-        {events.map((event, index) => (
-          <span key={index} className={`heat-${event.intensity}`} />
+      <div
+        className="heatmap-grid"
+        style={{ gridTemplateColumns: `auto repeat(${columns}, 1fr)` }}
+      >
+        <b />
+        {columnLabels.map((label) => (
+          <b key={label} className="heatmap-label">
+            {label}
+          </b>
         ))}
+        {rowLabels.map((rowLabel, row) => [
+          <b key={`row-${rowLabel}`} className="heatmap-label">
+            {rowLabel}
+          </b>,
+          ...events
+            .slice(row * columns, (row + 1) * columns)
+            .map((event, column) => (
+              <span
+                key={`${row}-${column}`}
+                className={`heat-${event.intensity}`}
+                title={`${columnLabels[column]} ${rowLabel}: ${event.emptyEvents} üres, ${event.fullEvents} teli`}
+              />
+            )),
+        ])}
       </div>
       <div className="heat-legend">
         <b>Magas</b>
