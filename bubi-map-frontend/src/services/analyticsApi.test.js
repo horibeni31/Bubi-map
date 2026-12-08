@@ -48,3 +48,38 @@ describe("analyticsApi.getStationHistory", () => {
     );
   });
 });
+
+describe("analyticsApi.getRebalancingReport", () => {
+  it("asks for only the most urgent stations of one action", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ stations: [], complete: false }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await analyticsApi.getRebalancingReport(30, 0.5, {
+      limit: 20,
+      action: "remove",
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/analytics/rebalancing?days=30&min_share=0.5&limit=20&action=remove",
+    );
+    expect(result).toEqual({ stations: [], complete: false });
+  });
+
+  it("treats a response without the complete flag as the full list", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ stations: [] }),
+      }),
+    );
+
+    await expect(analyticsApi.getRebalancingReport()).resolves.toEqual({
+      stations: [],
+      complete: true,
+    });
+  });
+});
