@@ -44,6 +44,9 @@ jobs:
       - name: Run frontend unit tests
         run: docker compose exec -T frontend npm test
 
+      - name: Run backend unit tests
+        run: docker compose exec -T backend python -m unittest discover -s tests -v
+
       - name: Smoke test backend
         run: |
           curl --fail --silent --show-error --retry 10 --retry-delay 3 --retry-all-errors \
