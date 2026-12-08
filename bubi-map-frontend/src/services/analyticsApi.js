@@ -24,14 +24,38 @@ export const WEEKDAY_LABELS = [
   "Vas",
 ];
 
-async function request(path) {
-  const response = await fetch(`${API_BASE_URL}${path}`);
+async function fetchJson(url) {
+  const response = await fetch(url);
   if (!response.ok) {
     throw new Error(
       `API request failed: ${response.status} ${response.statusText}`,
     );
   }
   return response.json();
+}
+
+// Responses by URL, kept until the page is reloaded, so switching views shows the
+// data already loaded instead of fetching it again. A request still in flight is
+// shared too. Failed requests are dropped, so they are retried next time. The
+// cached data is shared between callers and must not be modified.
+const responseCache = new Map();
+
+function request(path) {
+  const url = `${API_BASE_URL}${path}`;
+  if (!responseCache.has(url)) {
+    responseCache.set(
+      url,
+      fetchJson(url).catch((error) => {
+        responseCache.delete(url);
+        throw error;
+      }),
+    );
+  }
+  return responseCache.get(url);
+}
+
+export function clearAnalyticsCache() {
+  responseCache.clear();
 }
 
 export const analyticsApi = {
