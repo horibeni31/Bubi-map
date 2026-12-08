@@ -337,10 +337,15 @@ function TimelineTooltip({ active, payload, label, capacity }) {
   if (!active || !payload?.length) return null;
   const point = payload[0].payload;
   if (point.bikes === null) return null;
-  const totalCapacity = capacity ?? Number(point.bikes) + Number(point.docks);
+  const totalCapacity =
+    capacity ?? Number(point.bikes) + Number(point.docks);
   const occupancy = totalCapacity
     ? Math.round((Number(point.bikes) / totalCapacity) * 100)
     : 0;
+  const overflow =
+    totalCapacity > 0 && Number(point.bikes) > totalCapacity
+      ? Number(point.bikes) - totalCapacity
+      : 0;
   const isEmpty = Number(point.bikes) === 0;
   const isFull = Number(point.docks) === 0;
 
@@ -355,9 +360,15 @@ function TimelineTooltip({ active, payload, label, capacity }) {
       <div>
         Szabad dokkolók: <b>{point.docks}</b>
       </div>
-      <div>
-        Telítettség: <b>{occupancy}%</b>
-      </div>
+      {overflow > 0 ? (
+        <div>
+          Kapacitástúllépés: <b>+{overflow} kerékpár</b>
+        </div>
+      ) : (
+        <div>
+          Telítettség: <b>{occupancy}%</b>
+        </div>
+      )}
       {(isEmpty || isFull) && (
         <div className="timeline-tooltip-statuses">
           {isEmpty && (
