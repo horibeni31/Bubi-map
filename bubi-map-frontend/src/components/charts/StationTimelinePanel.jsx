@@ -88,6 +88,7 @@ export function StationTimelinePanel({
   const docks = latestSnapshot?.docks ?? selectedStation.docks;
   const capacity = selectedStation.capacity ?? bikes + docks;
   const occupancy = capacity > 0 ? Math.round((bikes / capacity) * 100) : 0;
+  const isOverCapacity = capacity > 0 && bikes > capacity;
   const lastUpdated = latestSnapshot?.timestamp
     ? Number(latestSnapshot.timestamp)
     : stationTimestamp;
@@ -175,9 +176,11 @@ export function StationTimelinePanel({
           <strong>{docks}</strong>
         </div>
         <div className="mini-metric">
-          <span>Teljes kapacitás és telítettség</span>
+          <span>Kapacitás és telítettség</span>
           <strong>
-            {capacity} <small>hely</small> · {occupancy}%
+            {isOverCapacity
+              ? `${capacity} hely · +${bikes - capacity} kerékpár a kapacitáson felül`
+              : `${capacity} hely · ${occupancy}%`}
           </strong>
         </div>
         <div className={`mini-metric ${isStale ? "mini-metric--stale" : ""}`}>
