@@ -4,7 +4,7 @@ from datetime import datetime
 
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
-from app.database_manager import get_bikes, get_bike, get_station, get_stations, get_station_history, get_station_events, get_station_utilization, get_station_weekly_events, get_rebalancing_report, get_usage, ensure_network_activity, get_station_flows
+from app.database_manager import get_bikes, get_bike, get_station, get_stations, get_station_history, get_station_events, get_station_utilization, get_station_weekly_events, get_rebalancing_report, get_usage, ensure_aggregate_tables, refresh_aggregates, get_station_flows
 from app.gbfs_poller import poll_gbfs
 from apscheduler.schedulers.background import BackgroundScheduler
 
@@ -13,10 +13,12 @@ logging.basicConfig(level=logging.INFO)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    ensure_network_activity()
+    ensure_aggregate_tables()
     # poll every minute, starting immediately
     scheduler = BackgroundScheduler()
     scheduler.add_job(poll_gbfs, 'interval', minutes=1, next_run_time=datetime.now(), max_instances=1, coalesce=True)
+    # Precomputed statistics, a separate job so a long first fill does not hold up polling
+    scheduler.add_job(refresh_aggregates, 'interval', minutes=1, next_run_time=datetime.now(), max_instances=1, coalesce=True)
     scheduler.start()
     yield
     scheduler.shutdown(wait=False)

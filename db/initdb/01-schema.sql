@@ -51,9 +51,29 @@ CREATE TABLE IF NOT EXISTS bike_status (
 CREATE INDEX IF NOT EXISTS bike_status_feed_updated_at_idx ON bike_status (feed_updated_at);
 
 -- One row per station_status snapshot: bikes that left docks network-wide since the
--- previous snapshot. Precomputed at poll time so usage statistics stay fast.
+-- previous snapshot. Kept up to date by the backend so usage statistics stay fast.
 CREATE TABLE IF NOT EXISTS network_activity (
     feed_updated_at TIMESTAMPTZ PRIMARY KEY,
     departures INT NOT NULL,
     interval_seconds INT NOT NULL
+);
+
+-- Per station and UTC hour: seconds of data, seconds empty/full and empty/full events.
+-- Kept up to date by the backend (refresh_aggregates) for the network-wide reports.
+CREATE TABLE IF NOT EXISTS station_hourly (
+    hour TIMESTAMPTZ NOT NULL,
+    station_id VARCHAR(50) NOT NULL,
+    covered_seconds DOUBLE PRECISION NOT NULL DEFAULT 0,
+    empty_seconds DOUBLE PRECISION NOT NULL DEFAULT 0,
+    full_seconds DOUBLE PRECISION NOT NULL DEFAULT 0,
+    empty_events INT NOT NULL DEFAULT 0,
+    full_events INT NOT NULL DEFAULT 0,
+    has_docks BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (hour, station_id)
+);
+
+-- How far network_activity and station_hourly have processed station_status
+CREATE TABLE IF NOT EXISTS aggregate_progress (
+    name VARCHAR(50) PRIMARY KEY,
+    processed_until TIMESTAMPTZ NOT NULL
 );

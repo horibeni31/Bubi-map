@@ -158,27 +158,16 @@ def get_station_events(hours: int = 24):
     An event is a transition between consecutive snapshots of a station: becoming empty
     (num_bikes_available drops to 0) or full (num_docks_available drops to 0). Only
     stations with at least one event are returned.
+    Read from station_hourly, so the window is rounded out to whole hours.
     """
     conn = connect_to_db()
     try:
         with conn.cursor() as cur:
             cur.execute("""
-                WITH states AS (
-                    SELECT station_id,
-                           num_bikes_available = 0 AS is_empty,
-                           num_docks_available = 0 AS is_full,
-                           LAG(num_bikes_available = 0) OVER w AS was_empty,
-                           LAG(num_docks_available = 0) OVER w AS was_full
-                    FROM station_status
-                    WHERE feed_updated_at >= now() - make_interval(hours => %s)
-                      AND is_installed
-                    WINDOW w AS (PARTITION BY station_id ORDER BY feed_updated_at)
-                ),
-                counts AS (
-                    SELECT station_id,
-                           count(*) FILTER (WHERE is_empty AND NOT was_empty) AS empty_events,
-                           count(*) FILTER (WHERE is_full AND NOT was_full) AS full_events
-                    FROM states
+                WITH counts AS (
+                    SELECT station_id, sum(empty_events) AS empty_events, sum(full_events) AS full_events
+                    FROM station_hourly
+                    WHERE hour > now() - make_interval(hours => %s) - interval '1 hour'
                     GROUP BY station_id
                 )
                 SELECT s.station_id, s.name, s.latitude, s.longitude, c.empty_events, c.full_events
@@ -325,35 +314,20 @@ def get_rebalancing_report(days: int = 7, min_share: float = 0.5):
     None if no slot stands out. With min_share above 0.5 no station can be "both".
     suggested_move is the number of bikes to bring (+) or take away (-) right now
     to bring the station to half of its working docks, in the reported direction only.
+    Read from station_hourly, so the window is rounded out to whole hours.
     """
     conn = connect_to_db()
     try:
         with conn.cursor() as cur:
             cur.execute("""
-                WITH states AS (
-                    SELECT station_id,
-                           floor(extract(hour FROM feed_updated_at AT TIME ZONE 'Europe/Budapest') / 3)::int AS bucket,
-                           num_bikes_available = 0 AS is_empty,
-                           num_docks_available = 0 AS is_full,
-                           num_docks_available > 0 AS has_docks,
-                           LAG(num_bikes_available = 0) OVER w AS was_empty,
-                           LAG(num_docks_available = 0) OVER w AS was_full,
-                           extract(epoch FROM LEAD(feed_updated_at) OVER w - feed_updated_at) AS seconds
-                    FROM station_status
-                    WHERE feed_updated_at >= now() - make_interval(days => %(days)s)
-                      AND is_installed
-                    WINDOW w AS (PARTITION BY station_id ORDER BY feed_updated_at)
-                )
-                SELECT station_id, bucket,
-                       coalesce(sum(seconds) FILTER (WHERE seconds <= %(max_gap)s), 0),
-                       coalesce(sum(seconds) FILTER (WHERE seconds <= %(max_gap)s AND is_empty), 0),
-                       coalesce(sum(seconds) FILTER (WHERE seconds <= %(max_gap)s AND is_full), 0),
-                       count(*) FILTER (WHERE is_empty AND NOT was_empty),
-                       count(*) FILTER (WHERE is_full AND NOT was_full),
-                       bool_or(has_docks)
-                FROM states
+                SELECT station_id,
+                       floor(extract(hour FROM hour AT TIME ZONE 'Europe/Budapest') / 3)::int AS bucket,
+                       sum(covered_seconds), sum(empty_seconds), sum(full_seconds),
+                       sum(empty_events), sum(full_events), bool_or(has_docks)
+                FROM station_hourly
+                WHERE hour > now() - make_interval(days => %(days)s) - interval '1 hour'
                 GROUP BY station_id, bucket
-            """, {"days": days, "max_gap": _MAX_SNAPSHOT_GAP_SECONDS})
+            """, {"days": days})
 
             per_station = {}
             for station_id, bucket, total_s, empty_s, full_s, empty_ev, full_ev, has_docks in cur.fetchall():
@@ -475,11 +449,40 @@ def get_station_weekly_events(station_id: str, days: int = 28):
     finally:
         conn.close()
 
-_NETWORK_ACTIVITY_DDL = """
+_AGGREGATES_DDL = """
     CREATE TABLE IF NOT EXISTS network_activity (
         feed_updated_at TIMESTAMPTZ PRIMARY KEY,
         departures INT NOT NULL,
         interval_seconds INT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS station_hourly (
+        hour TIMESTAMPTZ NOT NULL,
+        station_id VARCHAR(50) NOT NULL,
+        covered_seconds DOUBLE PRECISION NOT NULL DEFAULT 0,
+        empty_seconds DOUBLE PRECISION NOT NULL DEFAULT 0,
+        full_seconds DOUBLE PRECISION NOT NULL DEFAULT 0,
+        empty_events INT NOT NULL DEFAULT 0,
+        full_events INT NOT NULL DEFAULT 0,
+        has_docks BOOLEAN NOT NULL DEFAULT FALSE,
+        PRIMARY KEY (hour, station_id)
+    );
+    CREATE TABLE IF NOT EXISTS aggregate_progress (
+        name VARCHAR(50) PRIMARY KEY,
+        processed_until TIMESTAMPTZ NOT NULL
+    );
+"""
+
+# Each run of refresh_aggregates() processes at most this much feed history per
+# transaction, so the first fill of a large database commits as it goes.
+AGGREGATE_CHUNK = "1 day"
+
+# Every feed in [%(since)s, %(until)s] paired with the feed before it. The first row
+# only provides prev_t for the next one, it is processed in an earlier run.
+_FEEDS_CTE = """
+    WITH feeds AS (
+        SELECT t, LAG(t) OVER (ORDER BY t) AS prev_t
+        FROM (SELECT DISTINCT feed_updated_at AS t FROM station_status
+              WHERE feed_updated_at BETWEEN %(since)s AND %(until)s) f
     )
 """
 
@@ -495,27 +498,126 @@ _NETWORK_ACTIVITY_INSERT = """
     JOIN station_status cur ON cur.feed_updated_at = feeds.t
     JOIN station_status prev
         ON prev.station_id = cur.station_id AND prev.feed_updated_at = feeds.prev_t
+    WHERE feeds.t > %(since)s
     GROUP BY feeds.t, feeds.prev_t
     ON CONFLICT (feed_updated_at) DO NOTHING
 """
 
+# Per station and UTC hour: how long it was empty/full and how often it became so.
+# Every pair of consecutive installed snapshots adds the time between them (when it
+# is not a polling gap) to the hour of the earlier one, in that one's state, and an
+# empty/full event to the hour of the later one when it changed into that state.
+# UTC hours are also whole Europe/Budapest hours, so local 3-hour slots and weekdays
+# can be derived from them. Rows accumulate: an hour can be finished by a later run.
+_STATION_HOURLY_INSERT = """
+    , pairs AS (
+        SELECT cur.station_id, feeds.prev_t, feeds.t,
+               extract(epoch FROM feeds.t - feeds.prev_t) AS seconds,
+               prev.num_bikes_available = 0 AS was_empty,
+               (prev.num_docks_available = 0) IS TRUE AS was_full,
+               cur.num_bikes_available = 0 AS is_empty,
+               (cur.num_docks_available = 0) IS TRUE AS is_full,
+               (cur.num_docks_available > 0) IS TRUE AS has_docks
+        FROM feeds
+        JOIN station_status cur ON cur.feed_updated_at = feeds.t
+        JOIN station_status prev
+            ON prev.station_id = cur.station_id AND prev.feed_updated_at = feeds.prev_t
+        WHERE feeds.t > %(since)s AND cur.is_installed AND prev.is_installed
+    )
+    INSERT INTO station_hourly AS h
+        (hour, station_id, covered_seconds, empty_seconds, full_seconds, empty_events, full_events, has_docks)
+    SELECT hour, station_id, sum(covered_s), sum(empty_s), sum(full_s), sum(empty_ev), sum(full_ev), bool_or(has_docks)
+    FROM (
+        SELECT date_trunc('hour', prev_t, 'UTC') AS hour, station_id,
+               seconds AS covered_s,
+               CASE WHEN was_empty THEN seconds ELSE 0 END AS empty_s,
+               CASE WHEN was_full THEN seconds ELSE 0 END AS full_s,
+               0 AS empty_ev, 0 AS full_ev, FALSE AS has_docks
+        FROM pairs WHERE seconds <= %(max_gap)s
+        UNION ALL
+        SELECT date_trunc('hour', t, 'UTC'), station_id, 0, 0, 0,
+               (is_empty AND NOT was_empty)::int, (is_full AND NOT was_full)::int, has_docks
+        FROM pairs
+    ) contributions
+    GROUP BY hour, station_id
+    ON CONFLICT (hour, station_id) DO UPDATE SET
+        covered_seconds = h.covered_seconds + EXCLUDED.covered_seconds,
+        empty_seconds = h.empty_seconds + EXCLUDED.empty_seconds,
+        full_seconds = h.full_seconds + EXCLUDED.full_seconds,
+        empty_events = h.empty_events + EXCLUDED.empty_events,
+        full_events = h.full_events + EXCLUDED.full_events,
+        has_docks = h.has_docks OR EXCLUDED.has_docks
+"""
 
-def ensure_network_activity():
-    """Create network_activity on databases that predate it and backfill it once."""
+# Arbitrary key that keeps two backends from refreshing the same database at once
+_AGGREGATE_LOCK_KEY = 4_820_917
+
+
+def ensure_aggregate_tables():
+    """Create the precomputed tables on databases that predate them."""
     conn = connect_to_db()
     try:
         with conn, conn.cursor() as cur:
-            cur.execute(_NETWORK_ACTIVITY_DDL)
-            cur.execute("SELECT EXISTS (SELECT 1 FROM network_activity)")
-            if cur.fetchone()[0]:
-                return
-            cur.execute("""
-                WITH feeds AS (
-                    SELECT t, LAG(t) OVER (ORDER BY t) AS prev_t
-                    FROM (SELECT DISTINCT feed_updated_at AS t FROM station_status) f
-                )
-            """ + _NETWORK_ACTIVITY_INSERT)
-            logger.info("Backfilled network_activity with %d snapshots", cur.rowcount)
+            cur.execute(_AGGREGATES_DDL)
+    finally:
+        conn.close()
+
+
+def _refresh_aggregate_chunk(cur):
+    """Process the next chunk of unprocessed feeds. Returns False when caught up."""
+    cur.execute("SELECT pg_try_advisory_xact_lock(%s)", (_AGGREGATE_LOCK_KEY,))
+    if not cur.fetchone()[0]:
+        return False  # another backend is refreshing
+    cur.execute("SELECT processed_until FROM aggregate_progress WHERE name = 'station_status'")
+    row = cur.fetchone()
+    since = row[0] if row else None
+    if since is None:
+        cur.execute("SELECT min(feed_updated_at) FROM station_status")
+    else:
+        cur.execute("SELECT min(feed_updated_at) FROM station_status WHERE feed_updated_at > %s", (since,))
+    next_feed = cur.fetchone()[0]
+    if next_feed is None:
+        return False
+
+    cur.execute(
+        "SELECT max(feed_updated_at) FROM station_status "
+        "WHERE feed_updated_at <= %s::timestamptz + %s::interval",
+        (next_feed, AGGREGATE_CHUNK),
+    )
+    until = cur.fetchone()[0]
+    params = {
+        # The first feed ever has no predecessor: start before it so it is not skipped
+        "since": since if since is not None else next_feed,
+        "until": until,
+        "max_gap": _MAX_SNAPSHOT_GAP_SECONDS,
+    }
+    cur.execute(_FEEDS_CTE + _NETWORK_ACTIVITY_INSERT, params)
+    cur.execute(_FEEDS_CTE + _STATION_HOURLY_INSERT, params)
+    cur.execute("""
+        INSERT INTO aggregate_progress (name, processed_until) VALUES ('station_status', %s)
+        ON CONFLICT (name) DO UPDATE SET processed_until = EXCLUDED.processed_until
+    """, (until,))
+    logger.info("Aggregated station_status up to %s", until.isoformat())
+    return True
+
+
+def refresh_aggregates():
+    """Bring network_activity and station_hourly up to date with station_status.
+
+    Works from a stored watermark, so it does not matter what wrote the snapshots
+    (this backend's poller or anything else) and runs after downtime catch up.
+    Each chunk is its own transaction; the first run on a large database fills the
+    tables a day of history at a time. Snapshots inserted older than the watermark
+    are not picked up.
+    """
+    conn = connect_to_db()
+    try:
+        while True:
+            with conn, conn.cursor() as cur:
+                if not _refresh_aggregate_chunk(cur):
+                    return
+    except Exception:
+        logger.exception("Refreshing aggregates failed")
     finally:
         conn.close()
 
@@ -645,15 +747,6 @@ def save_snapshot(vehicle_types: list, stations: list, station_status: dict, bik
                  s["is_installed"], s["is_renting"], s["is_returning"])
                 for s in station_status["data"]["stations"]
             ], template="(%s, to_timestamp(%s), to_timestamp(%s), %s, %s, %s, %s, %s, %s)")
-
-            # Departures since the previous snapshot, for usage statistics
-            cur.execute("""
-                WITH feeds AS (
-                    SELECT to_timestamp(%s) AS t,
-                           (SELECT max(feed_updated_at) FROM station_status
-                            WHERE feed_updated_at < to_timestamp(%s)) AS prev_t
-                )
-            """ + _NETWORK_ACTIVITY_INSERT, (station_status["last_updated"], station_status["last_updated"]))
 
             cur.execute(
                 "SELECT 1 FROM bike_status WHERE feed_updated_at = to_timestamp(%s) LIMIT 1",
