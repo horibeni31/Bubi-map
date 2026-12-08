@@ -93,15 +93,11 @@ export const analyticsApi = {
       intensity: totals[index] === 0 ? 0 : Math.ceil((totals[index] / max) * 4),
     }));
   },
-  // Stations that are often empty and/or full, most bikes to move first. With a
-  // limit only the most urgent ones are computed; complete is false when there may
-  // be more. action ("supply", "remove" or "both") keeps only that kind.
-  async getRebalancingReport(days = 7, minShare = 0.5, { limit, action } = {}) {
+  // Stations that are often empty and/or full, most bikes needed first
+  async getRebalancingReport(days = 7, minShare = 0.5) {
     const params = new URLSearchParams({ days, min_share: minShare });
-    if (limit) params.set("limit", limit);
-    if (action) params.set("action", action);
     const response = await request(`/analytics/rebalancing?${params}`);
-    const stations = response.stations.map((station) => ({
+    return response.stations.map((station) => ({
       id: Number(station.station_id),
       name: station.name,
       capacity: station.capacity,
@@ -117,6 +113,5 @@ export const analyticsApi = {
       suggestedMove: station.suggested_move,
       hoursCovered: station.hours_covered,
     }));
-    return { stations, complete: response.complete ?? true };
   },
 };

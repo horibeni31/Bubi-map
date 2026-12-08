@@ -1,7 +1,6 @@
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
@@ -71,13 +70,8 @@ def get_station_flows_endpoint(hours: int = Query(24, ge=1, le=720)):
     return get_station_flows(hours)
 
 @app.get("/analytics/rebalancing")
-def get_rebalancing_endpoint(
-    days: int = Query(7, ge=1, le=30),
-    min_share: float = Query(0.5, gt=0, le=1),
-    limit: int | None = Query(None, ge=1, le=1000),
-    action: Literal["supply", "remove", "both"] | None = None,
-):
-    return get_rebalancing_report(days, min_share, limit, action)
+def get_rebalancing_endpoint(days: int = Query(7, ge=1, le=30), min_share: float = Query(0.5, gt=0, le=1)):
+    return get_rebalancing_report(days, min_share)
 
 @app.get("/stations/{station_id}/history")
 def get_station_history_endpoint(station_id: str, hours: int = Query(24, ge=1, le=24 * 365)):

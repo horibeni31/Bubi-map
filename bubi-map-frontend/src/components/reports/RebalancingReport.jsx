@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { SectionTitle } from "../common/SectionTitle";
+import { StatCard } from "../common/StatCard";
 import { analyticsApi } from "../../services/analyticsApi";
 
 const ACTIONS = {
@@ -15,8 +16,7 @@ const ACTIONS = {
 };
 const DAY_OPTIONS = [1, 7, 14, 30];
 const SHARE_OPTIONS = [0.25, 0.5, 0.75];
-// Only the most urgent stations are computed, more on request
-const PAGE_SIZE = 20;
+const PAGE_SIZE = 50;
 
 const percent = (share) => `${Math.round(share * 100)}%`;
 
@@ -32,8 +32,8 @@ export function RebalancingReport({ onOpenStation }) {
   const [days, setDays] = useState(7);
   const [minShare, setMinShare] = useState(0.5);
   const [actionFilter, setActionFilter] = useState("all");
-  const [limit, setLimit] = useState(PAGE_SIZE);
-  const [report, setReport] = useState({ stations: [], complete: true });
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [report, setReport] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -41,23 +41,33 @@ export function RebalancingReport({ onOpenStation }) {
     let isCurrentRequest = true;
     setIsLoading(true);
     setError(null);
+    setVisibleCount(PAGE_SIZE);
     analyticsApi
-      .getRebalancingReport(days, minShare, {
-        limit,
-        action: actionFilter === "all" ? undefined : actionFilter,
-      })
-      .then((result) => isCurrentRequest && setReport(result))
+      .getRebalancingReport(days, minShare)
+      .then((stations) => isCurrentRequest && setReport(stations))
       .catch((loadError) => isCurrentRequest && setError(loadError))
       .finally(() => isCurrentRequest && setIsLoading(false));
     return () => {
       isCurrentRequest = false;
     };
-  }, [days, minShare, actionFilter, limit]);
+  }, [days, minShare]);
 
-  const rows = report.stations;
-  const hoursCovered = rows[0]?.hoursCovered;
-  // Loading more keeps the current rows on screen
-  const isLoadingMore = isLoading && limit > PAGE_SIZE && !error;
+  const counts = useMemo(
+    () =>
+      report.reduce(
+        (result, station) => ({
+          ...result,
+          [station.action]: result[station.action] + 1,
+        }),
+        { supply: 0, remove: 0, both: 0 },
+      ),
+    [report],
+  );
+  const rows =
+    actionFilter === "all"
+      ? report
+      : report.filter((station) => station.action === actionFilter);
+  const hoursCovered = report[0]?.hoursCovered;
 
   const controls = (
     <div className="report-controls">
@@ -65,10 +75,7 @@ export function RebalancingReport({ onOpenStation }) {
         Időszak
         <select
           value={days}
-          onChange={(event) => {
-            setDays(Number(event.target.value));
-            setLimit(PAGE_SIZE);
-          }}
+          onChange={(event) => setDays(Number(event.target.value))}
         >
           {DAY_OPTIONS.map((option) => (
             <option key={option} value={option}>
@@ -81,10 +88,7 @@ export function RebalancingReport({ onOpenStation }) {
         Küszöb
         <select
           value={minShare}
-          onChange={(event) => {
-            setMinShare(Number(event.target.value));
-            setLimit(PAGE_SIZE);
-          }}
+          onChange={(event) => setMinShare(Number(event.target.value))}
         >
           {SHARE_OPTIONS.map((option) => (
             <option key={option} value={option}>
@@ -99,7 +103,7 @@ export function RebalancingReport({ onOpenStation }) {
           value={actionFilter}
           onChange={(event) => {
             setActionFilter(event.target.value);
-            setLimit(PAGE_SIZE);
+            setVisibleCount(PAGE_SIZE);
           }}
         >
           <option value="all">Mind</option>
@@ -118,14 +122,13 @@ export function RebalancingReport({ onOpenStation }) {
       <SectionTitle action={controls}>Áthelyezési javaslatok</SectionTitle>
       <p className="report-intro">
         Azok az állomások, amelyek az időszak legalább {percent(minShare)}-ában
-        üresek vagy tele voltak, a legsürgősebbek elöl (a legtöbb mozgatandó
-        kerékpár). A „Javasolt most” oszlop azt mutatja, hány kerékpárt kell
-        most odavinni (+) vagy elvinni (−), hogy az állomás a működő dokkolók
-        felénél legyen.
+        üresek vagy tele voltak. A „Javasolt most” oszlop azt mutatja, hány
+        kerékpárt kell most odavinni (+) vagy elvinni (−), hogy az állomás a
+        működő dokkolók felénél legyen.
         {minShare > 0.5 &&
           " 50% feletti küszöbnél egy állomás nem lehet egyszerre gyakran üres és gyakran tele."}
       </p>
-      {isLoading && !isLoadingMore ? (
+      {isLoading ? (
         <p className="chart-state">Jelentés készítése…</p>
       ) : error ? (
         <p className="chart-state chart-state--error">
@@ -133,6 +136,12 @@ export function RebalancingReport({ onOpenStation }) {
         </p>
       ) : (
         <>
+          <div className="stats-row">
+            <StatCard label="Érintett állomások" value={report.length} />
+            {Object.entries(ACTIONS).map(([id, { label }]) => (
+              <StatCard key={id} label={label} value={counts[id]} />
+            ))}
+          </div>
           {hoursCovered !== undefined && hoursCovered < days * 24 && (
             <p className="chart-note">
               Az időszakból {hoursCovered} óra mérési adat áll rendelkezésre.
@@ -160,7 +169,7 @@ export function RebalancingReport({ onOpenStation }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((station) => (
+                  {rows.slice(0, visibleCount).map((station) => (
                     <tr
                       key={station.id}
                       onClick={() => onOpenStation?.(station.id)}
@@ -198,15 +207,13 @@ export function RebalancingReport({ onOpenStation }) {
                   ))}
                 </tbody>
               </table>
-              {!report.complete && rows.length >= limit && (
+              {rows.length > visibleCount && (
                 <button
                   className="report-more"
-                  disabled={isLoadingMore}
-                  onClick={() => setLimit((count) => count + PAGE_SIZE)}
+                  onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}
                 >
-                  {isLoadingMore
-                    ? "Betöltés…"
-                    : `További ${PAGE_SIZE} állomás betöltése`}
+                  További {Math.min(PAGE_SIZE, rows.length - visibleCount)}{" "}
+                  állomás ({rows.length - visibleCount} van még hátra)
                 </button>
               )}
             </div>
