@@ -15,7 +15,8 @@ async function request(path, options) {
   return response.json();
 }
 
-function getStatus(bikes, docks, capacity) {
+// Station status shown on the map: no bikes, no free docks, under 25% bikes, or normal.
+export function getStatus(bikes, docks, capacity) {
   if (bikes === 0) return "empty";
   if (docks === 0) return "full";
   if (capacity && bikes / capacity < 0.25) return "low";
