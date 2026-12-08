@@ -11,8 +11,18 @@ const TIME_RANGES = [
   { value: "3h", label: "3 óra" },
   { value: "6h", label: "6 óra" },
   { value: "24h", label: "24 óra" },
+  { value: "7d", label: "7 nap" },
   { value: "available", label: "Elérhető adatok" },
 ];
+
+// How much history each range needs from the backend; the short ranges share one request
+const HISTORY_HOURS = {
+  "3h": 24,
+  "6h": 24,
+  "24h": 24,
+  "7d": 24 * 7,
+  available: 24 * 365,
+};
 
 export function StationTimelinePanel({
   stations,
@@ -25,6 +35,7 @@ export function StationTimelinePanel({
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
   const [range, setRange] = useState("available");
+  const historyHours = HISTORY_HOURS[range] ?? HISTORY_HOURS.available;
 
   useEffect(() => {
     let isCurrentRequest = true;
@@ -33,7 +44,7 @@ export function StationTimelinePanel({
     setError(null);
     setHistory([]);
     analyticsApi
-      .getStationHistory(selectedStation.id)
+      .getStationHistory(selectedStation.id, historyHours)
       .then((loadedHistory) => {
         if (isCurrentRequest) {
           setHistory(loadedHistory);
@@ -53,7 +64,7 @@ export function StationTimelinePanel({
     return () => {
       isCurrentRequest = false;
     };
-  }, [selectedStation.id]);
+  }, [selectedStation.id, historyHours]);
 
   const chartHistory = [...history];
   const stationTimestamp = Date.parse(

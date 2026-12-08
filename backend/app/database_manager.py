@@ -75,8 +75,51 @@ def get_station(station_id: str):
         conn.close()
 
 
-def get_station_history(station_id: str):
-    """Return the station's status snapshots from the last 24 hours."""
+# Snapshots further apart than this mean the poller was not running
+HISTORY_GAP_SECONDS = 10 * 60
+
+
+def compress_history(points, max_gap_seconds=HISTORY_GAP_SECONDS):
+    """Drop snapshots that repeat the previous value, keeping the timeline exact.
+
+    points are dicts with "timestamp" (ms), "bikes" and "docks", in time order. Kept:
+    the first and last snapshot, every change and the snapshot right before it (so a
+    change is drawn between two consecutive polls), and both edges of every polling gap.
+    Each kept point gets "gap_before": True when the poller was silent for longer than
+    max_gap_seconds before it, so clients need not guess gaps from the spacing.
+    """
+    max_gap_ms = max_gap_seconds * 1000
+    last = len(points) - 1
+    keep = set()
+    for index, point in enumerate(points):
+        previous = points[index - 1] if index > 0 else None
+        following = points[index + 1] if index < last else None
+        changed = previous is not None and (
+            point["bikes"] != previous["bikes"] or point["docks"] != previous["docks"]
+        )
+        gap_before = previous is not None and point["timestamp"] - previous["timestamp"] > max_gap_ms
+        gap_after = following is not None and following["timestamp"] - point["timestamp"] > max_gap_ms
+        if index in (0, last) or changed or gap_before or gap_after:
+            keep.add(index)
+        if changed:
+            keep.add(index - 1)
+
+    result = []
+    for index in sorted(keep):
+        previous = points[index - 1] if index > 0 else None
+        result.append({
+            **points[index],
+            "gap_before": previous is not None
+            and points[index]["timestamp"] - previous["timestamp"] > max_gap_ms,
+        })
+    return result
+
+
+def get_station_history(station_id: str, hours: int = 24):
+    """Return the station's status history over the last `hours` hours, compressed.
+
+    None if the station does not exist. See compress_history for what is kept.
+    """
     conn = connect_to_db()
     try:
         with conn.cursor() as cur:
@@ -87,21 +130,23 @@ def get_station_history(station_id: str):
                 FROM stations s
                 LEFT JOIN station_status ss
                     ON ss.station_id = s.station_id
-                    AND ss.feed_updated_at >= now() - INTERVAL '24 hours'
+                    AND ss.feed_updated_at >= now() - make_interval(hours => %s)
                 WHERE s.station_id = %s
                 ORDER BY ss.feed_updated_at ASC
-            """, (station_id,))
+            """, (hours, station_id))
             rows = cur.fetchall()
             if not rows:
                 return None
 
+            points = [
+                {"timestamp": timestamp, "time": time, "bikes": bikes, "docks": docks}
+                for timestamp, time, bikes, docks in rows
+                if time is not None
+            ]
             return {
                 "station_id": station_id,
-                "history": [
-                    {"timestamp": timestamp, "time": time, "bikes": bikes, "docks": docks}
-                    for timestamp, time, bikes, docks in rows
-                    if time is not None
-                ],
+                "hours": hours,
+                "history": compress_history(points),
             }
     finally:
         conn.close()

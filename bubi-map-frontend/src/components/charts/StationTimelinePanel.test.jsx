@@ -69,7 +69,10 @@ describe("StationTimelinePanel", () => {
       ).toBe("2");
     });
 
-    expect(analyticsApi.getStationHistory).toHaveBeenCalledWith(station.id);
+    expect(analyticsApi.getStationHistory).toHaveBeenCalledWith(
+      station.id,
+      24 * 365,
+    );
     expect(
       screen.getByText("Elérhető kerékpárok").parentElement.textContent,
     ).toContain("12");
@@ -100,6 +103,35 @@ describe("StationTimelinePanel", () => {
         screen.getByTestId("timeline-chart").getAttribute("data-range"),
       ).toBe("3h");
     });
+  });
+
+  it("requests only as much history as the selected range needs", async () => {
+    const station = makeStation(1, 6, 4, 10);
+    vi.spyOn(analyticsApi, "getStationHistory").mockResolvedValue([]);
+
+    renderPanel(station);
+    await screen.findByTestId("timeline-chart");
+
+    fireEvent.click(screen.getByRole("button", { name: "24 óra" }));
+    await waitFor(() =>
+      expect(analyticsApi.getStationHistory).toHaveBeenLastCalledWith(
+        station.id,
+        24,
+      ),
+    );
+
+    // The short ranges are all cut from the same 24-hour window
+    fireEvent.click(screen.getByRole("button", { name: "3 óra" }));
+    fireEvent.click(screen.getByRole("button", { name: "6 óra" }));
+    expect(analyticsApi.getStationHistory).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "7 nap" }));
+    await waitFor(() =>
+      expect(analyticsApi.getStationHistory).toHaveBeenLastCalledWith(
+        station.id,
+        24 * 7,
+      ),
+    );
   });
 
   it("passes the selected station to the selection callback", async () => {

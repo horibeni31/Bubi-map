@@ -74,8 +74,8 @@ def get_rebalancing_endpoint(days: int = Query(7, ge=1, le=30), min_share: float
     return get_rebalancing_report(days, min_share)
 
 @app.get("/stations/{station_id}/history")
-def get_station_history_endpoint(station_id: str):
-    history = get_station_history(station_id)
+def get_station_history_endpoint(station_id: str, hours: int = Query(24, ge=1, le=24 * 365)):
+    history = get_station_history(station_id, hours)
     if history is None:
         raise HTTPException(status_code=404, detail="Station not found")
     return history
