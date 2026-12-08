@@ -19,6 +19,20 @@ describe("analyticsApi.getStationHistory", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/stations/42/history");
   });
 
+  it("asks for a longer window when hours are given", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ station_id: "42", history: [] }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await analyticsApi.getStationHistory(42, 168);
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/stations/42/history?hours=168",
+    );
+  });
+
   it("rejects unsuccessful history requests with the HTTP status", async () => {
     vi.stubGlobal(
       "fetch",

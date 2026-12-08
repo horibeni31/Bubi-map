@@ -20,7 +20,17 @@ import { analyticsApi } from "../../services/analyticsApi";
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
-const RANGE_MS = { "3h": 3 * HOUR_MS, "6h": 6 * HOUR_MS, "24h": 24 * HOUR_MS };
+const DAY_MS = 24 * HOUR_MS;
+const RANGE_MS = {
+  "3h": 3 * HOUR_MS,
+  "6h": 6 * HOUR_MS,
+  "24h": DAY_MS,
+  "7d": 7 * DAY_MS,
+};
+// Upper bound on the evenly spaced samples drawn between changes
+const MAX_SAMPLES = 300;
+// Beyond this span the change dots would only clutter the line
+const MAX_DOT_SPAN_MS = 2 * DAY_MS;
 // The poller stores a snapshot every minute; a longer silence means missing data,
 // which must not be drawn as if the last value had held.
 const GAP_MS = 10 * MINUTE_MS;
@@ -52,22 +62,34 @@ function toHourlyTimeline(data, range) {
     end += HOUR_MS / 2;
   }
 
-  // Periods without snapshots, clipped to the visible range
+  // Periods without snapshots, clipped to the visible range. The backend drops
+  // repeated values and marks real polling gaps with gap_before; without that flag
+  // a gap is inferred from the spacing.
   const gaps = [];
   for (let index = 1; index < snapshots.length; index += 1) {
     const x1 = snapshots[index - 1].timestamp;
     const x2 = snapshots[index].timestamp;
-    if (x2 - x1 > GAP_MS && x2 > start && x1 < end) {
+    const flag = snapshots[index].gap_before;
+    const isGap = typeof flag === "boolean" ? flag : x2 - x1 > GAP_MS;
+    if (isGap && x2 > start && x1 < end) {
       gaps.push({ x1, x2 });
     }
   }
   const isInGap = (timestamp) =>
     gaps.some((gap) => timestamp > gap.x1 && timestamp < gap.x2);
+  // Last snapshot at or before `timestamp` (binary search: long ranges have many)
   const snapshotAt = (timestamp) => {
+    let low = 0;
+    let high = snapshots.length - 1;
     let found = null;
-    for (const snapshot of snapshots) {
-      if (snapshot.timestamp > timestamp) break;
-      found = snapshot;
+    while (low <= high) {
+      const middle = (low + high) >> 1;
+      if (snapshots[middle].timestamp <= timestamp) {
+        found = snapshots[middle];
+        low = middle + 1;
+      } else {
+        high = middle - 1;
+      }
     }
     return found;
   };
@@ -100,11 +122,14 @@ function toHourlyTimeline(data, range) {
   const final = isInGap(dataEnd) ? null : snapshotAt(dataEnd);
   if (final) addPoint(final, dataEnd);
 
-  // Hourly samples so the tooltip has something to show between changes
+  // Evenly spaced samples (hourly, coarser for long ranges) so the tooltip has
+  // something to show between changes
+  const sampleStep =
+    Math.max(1, Math.ceil((end - start) / MAX_SAMPLES / HOUR_MS)) * HOUR_MS;
   for (
-    let timestamp = Math.ceil(start / HOUR_MS) * HOUR_MS;
+    let timestamp = Math.ceil(start / sampleStep) * sampleStep;
     timestamp <= end;
-    timestamp += HOUR_MS
+    timestamp += sampleStep
   ) {
     const snapshot = isInGap(timestamp) ? null : snapshotAt(timestamp);
     if (snapshot) addPoint(snapshot, timestamp);
@@ -185,7 +210,17 @@ function toHourlyTimeline(data, range) {
 function tickStepFor(span) {
   if (span <= 6 * HOUR_MS) return HOUR_MS;
   if (span <= 12 * HOUR_MS) return 2 * HOUR_MS;
-  return 3 * HOUR_MS;
+  if (span <= DAY_MS) return 3 * HOUR_MS;
+  if (span <= 3 * DAY_MS) return 12 * HOUR_MS;
+  if (span <= 10 * DAY_MS) return DAY_MS;
+  if (span <= 31 * DAY_MS) return 3 * DAY_MS;
+  return 7 * DAY_MS;
+}
+
+// First tick at or after `start`, aligned to local time (midnight for day steps)
+function firstTick(start, step) {
+  const offset = -new Date(start).getTimezoneOffset() * MINUTE_MS;
+  return Math.ceil((start + offset) / step) * step - offset;
 }
 
 function formatTick(value) {
@@ -212,12 +247,9 @@ export function TimelineChart({
     eventAreas,
   } = toHourlyTimeline(data, range);
   const tickStep = tickStepFor(end - start);
+  const showDots = end - start <= MAX_DOT_SPAN_MS;
   const ticks = [start];
-  for (
-    let tick = Math.ceil(start / tickStep) * tickStep;
-    tick < end;
-    tick += tickStep
-  ) {
+  for (let tick = firstTick(start, tickStep); tick < end; tick += tickStep) {
     // Skip ticks too close to the edge labels so they do not overlap
     if (tick - start > tickStep / 3 && end - tick > tickStep / 3) {
       ticks.push(tick);
@@ -317,7 +349,7 @@ export function TimelineChart({
           name="Kerékpárok"
           stroke="var(--green)"
           className="chart-line chart-line--bikes"
-          dot={<ChangeDot field="bikes" fill="var(--green)" />}
+          dot={showDots && <ChangeDot field="bikes" fill="var(--green)" />}
         />
         <Line
           type="monotone"
@@ -325,7 +357,7 @@ export function TimelineChart({
           name="Szabad dokkolók"
           stroke="var(--blue)"
           className="chart-line chart-line--docks"
-          dot={<ChangeDot field="docks" fill="var(--blue)" />}
+          dot={showDots && <ChangeDot field="docks" fill="var(--blue)" />}
         />
         <Legend />
       </LineChart>
@@ -337,8 +369,7 @@ function TimelineTooltip({ active, payload, label, capacity }) {
   if (!active || !payload?.length) return null;
   const point = payload[0].payload;
   if (point.bikes === null) return null;
-  const totalCapacity =
-    capacity ?? Number(point.bikes) + Number(point.docks);
+  const totalCapacity = capacity ?? Number(point.bikes) + Number(point.docks);
   const occupancy = totalCapacity
     ? Math.round((Number(point.bikes) / totalCapacity) * 100)
     : 0;

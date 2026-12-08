@@ -57,8 +57,10 @@ export const analyticsApi = {
   async getEventHeatmap(hours = 24) {
     return request(`/stations/events?hours=${hours}`);
   },
-  async getStationHistory(stationId) {
-    const response = await request(`/stations/${stationId}/history`);
+  // Last `hours` hours of the station's history (the backend defaults to 24)
+  async getStationHistory(stationId, hours) {
+    const query = hours ? `?hours=${hours}` : "";
+    const response = await request(`/stations/${stationId}/history${query}`);
     return response.history;
   },
   // Time-weighted average fill level (%) over the last `hours` hours;
