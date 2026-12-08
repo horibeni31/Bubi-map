@@ -41,6 +41,9 @@ jobs:
       - name: Start stack
         run: docker compose up -d --wait --wait-timeout 120
 
+      - name: Run frontend unit tests
+        run: docker compose exec -T frontend npm test
+
       - name: Smoke test backend
         run: |
           curl --fail --silent --show-error --retry 10 --retry-delay 3 --retry-all-errors \
